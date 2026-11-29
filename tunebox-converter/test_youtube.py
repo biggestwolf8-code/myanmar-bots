@@ -2,8 +2,8 @@
 
 Run: BOT_TOKEN=dummy python3 test_youtube.py
 Needs yt_dlp importable (PYTHONPATH to the installed package).
-No network: yt-dlp and the per-pass downloader are mocked where
-needed; the live impersonation check is done by hand, not here.
+No network except the real-construction test, which builds a real
+YoutubeDL with the bot's exact options but downloads nothing.
 """
 import os
 import sys
@@ -22,24 +22,6 @@ CURLY_ERR = ("DownloadError('ERROR: [youtube] 9SuP4581LTA: Sign in to "
 STRAIGHT_ERR = CURLY_ERR.replace("\u2019", "'")
 OTHER_ERR = ("DownloadError('ERROR: [youtube] X: This video is "
              "unavailable.')")
-
-
-class FakeYDL:
-    """Stand-in for yt_dlp.YoutubeDL: captures the options it was
-    built with, pretends extraction worked but produced no file."""
-    captured = None
-
-    def __init__(self, opts):
-        FakeYDL.captured = opts
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return False
-
-    def extract_info(self, url, download=True):
-        return {"title": "t"}
 
 
 class BotCheckMessageTest(unittest.TestCase):
@@ -72,15 +54,34 @@ class BotCheckMessageTest(unittest.TestCase):
 
 
 class ImpersonateTest(unittest.TestCase):
-    def test_impersonate_chrome_passed(self):
+    def test_impersonate_chrome_target(self):
+        # Must be an ImpersonateTarget object, not the bare string
+        # "chrome" — the string works on the yt-dlp CLI only; via the
+        # Python API it raised a bare AssertionError at construction.
         with mock.patch.object(bot, "ffmpeg_exe",
-                               return_value="/tmp/ffmpeg"), \
-                mock.patch.object(bot.yt_dlp, "YoutubeDL", FakeYDL):
+                               return_value="/tmp/ffmpeg"):
             with tempfile.TemporaryDirectory() as tmpdir:
-                bot._download_with_clients(
-                    "https://youtu.be/9SuP4581LTA", tmpdir,
-                    ["android"], None)
-        self.assertEqual(FakeYDL.captured.get("impersonate"), "chrome")
+                opts, _ = bot._build_ydl_opts(tmpdir, ["android"], None)
+        target = opts.get("impersonate")
+        self.assertIsNotNone(target)
+        self.assertEqual(target.client, "chrome")
+
+
+class RealConstructionTest(unittest.TestCase):
+    def test_real_youtubedl_accepts_bot_opts(self):
+        # Regression test for 2026-11-29: the first impersonation fix
+        # passed the bare string "chrome", which made YoutubeDL raise
+        # a bare AssertionError at construction — every pass failed
+        # before reaching YouTube, and the Railway logs showed only
+        # "AssertionError()". Building a real YoutubeDL with the
+        # bot's exact options must not raise. (Construction does no
+        # network; the mocked ffmpeg path is only for the option.)
+        with mock.patch.object(bot, "ffmpeg_exe",
+                               return_value="/tmp/ffmpeg"):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                opts, _ = bot._build_ydl_opts(tmpdir, ["android"], None)
+                ydl = bot.yt_dlp.YoutubeDL(opts)
+                ydl.close()
 
 
 if __name__ == "__main__":
