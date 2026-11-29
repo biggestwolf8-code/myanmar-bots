@@ -60,6 +60,17 @@ import urllib.parse
 import requests
 import yt_dlp
 
+try:
+    # yt-dlp's Python API takes ImpersonateTarget objects for the
+    # "impersonate" option — a bare string ("chrome") works on the
+    # yt-dlp CLI only. Passing the string via the API makes
+    # YoutubeDL raise a bare AssertionError at construction, before
+    # any request (caught 2026-11-29: my first impersonation fix
+    # broke every pass that way).
+    from yt_dlp.networking.impersonate import ImpersonateTarget
+except ImportError:  # very old yt-dlp without impersonation support
+    ImpersonateTarget = None
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 ADMIN_CHAT_ID = os.environ.get("ADMIN_CHAT_ID", "8028025915").strip()
@@ -436,19 +447,11 @@ def _pot_provider_url():
         "POT_PROVIDER_URL", "http://127.0.0.1:4416").strip()
 
 
-def _download_with_clients(url, tmpdir, clients, cookies=None,
-                           want_video=False):
-    """One yt-dlp pass with the given player clients. Returns
-    (path, title) on success, (None, error string) on failure.
-    clients=None means no player-client override (Facebook/Instagram
-    — the player_client arg is YouTube-only). want_video fetches the
-    best video at 720p or below, merged to MP4, instead of audio.
-    On failure, the yt-dlp warnings collected for this pass are logged
-    so the Railway logs show the real reason (e.g. a missing PO-token
-    input) instead of just the final error.
-    The bgutil HTTP provider (see README) mints the Proof-of-Origin
-    tokens the web players need; its base URL comes from
-    POT_PROVIDER_URL."""
+def _build_ydl_opts(tmpdir, clients, cookies=None, want_video=False):
+    """Build the yt-dlp options dict for one pass. Split out of
+    _download_with_clients so tests can construct a real YoutubeDL
+    with the bot's exact options (a bad option used to raise at
+    construction, before any request — see the impersonate note)."""
     collector = _WarningCollector()
     if want_video:
         fmt = ("bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/"
@@ -468,14 +471,16 @@ def _download_with_clients(url, tmpdir, clients, cookies=None,
         "verbose": True,
         "logger": collector,
         "ffmpeg_location": os.path.dirname(ffmpeg_exe()),
+    }
+    if ImpersonateTarget is not None:
         # Impersonate a real Chrome browser (TLS + HTTP fingerprint,
         # via curl_cffi in requirements.txt) so YouTube's "Sign in to
         # confirm you're not a bot" check sees a browser, not a
         # datacenter script. Added 2026-11-28 after all six passes
         # failed with that check on Railway while the same links
-        # worked from a non-datacenter IP.
-        "impersonate": "chrome",
-    }
+        # worked from a non-datacenter IP. NOTE: this must be an
+        # ImpersonateTarget object, not the string "chrome".
+        ydl_opts["impersonate"] = ImpersonateTarget(client="chrome")
     if want_video:
         ydl_opts["merge_output_format"] = "mp4"
     if clients is not None:
@@ -491,6 +496,24 @@ def _download_with_clients(url, tmpdir, clients, cookies=None,
         }
     if cookies:
         ydl_opts["cookiefile"] = cookies
+    return ydl_opts, collector
+
+
+def _download_with_clients(url, tmpdir, clients, cookies=None,
+                           want_video=False):
+    """One yt-dlp pass with the given player clients. Returns
+    (path, title) on success, (None, error string) on failure.
+    clients=None means no player-client override (Facebook/Instagram
+    — the player_client arg is YouTube-only). want_video fetches the
+    best video at 720p or below, merged to MP4, instead of audio.
+    On failure, the yt-dlp warnings collected for this pass are logged
+    so the Railway logs show the real reason (e.g. a missing PO-token
+    input) instead of just the final error.
+    The bgutil HTTP provider (see README) mints the Proof-of-Origin
+    tokens the web players need; its base URL comes from
+    POT_PROVIDER_URL."""
+    ydl_opts, collector = _build_ydl_opts(tmpdir, clients, cookies,
+                                         want_video)
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
