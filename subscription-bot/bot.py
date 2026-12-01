@@ -93,6 +93,9 @@ COMMANDS_TEXT_ADMIN = COMMANDS_TEXT + (
     "/vpnrevoke CODE — revoke a VPN customer\n"
     "/vpntrials — list active trial customers\n"
     "/expiretrials — revoke expired trials now\n"
+    "/newcode [name] [claude|gpt] [1mo|3mo|6mo|1yr] — mint an app invite code\n"
+    "  (e.g. /newcode, /newcode Cucumber, /newcode Cucumber gpt 3mo;\n"
+    "  no args = Claude 1 Month)\n"
     "/setrate CODE mmk_per_unit — add/update a currency rate\n"
     "  (e.g. /setrate THB 1500 means 1 THB = 1,500 Ks)\n"
     "/updaterates — refresh all rates from online USD rates\n"
@@ -130,7 +133,7 @@ USDT_COPY_KEYBOARD = {"inline_keyboard": [
 ]}
 
 VPN_PAYMENT_MSG = (
-    "💳 To order Biggest VPN ({plan} — {price:,} Ks):\n\n"
+    "💳 To order WireGuard VPN ({plan} — {price:,} Ks):\n\n"
     "1️⃣ Pay to any of these:\n"
     "• KBZPay: 09403720481 (Arkar Myo Win)\n"
     "• WavePay: 09780695959 (Arkar Myo Win)\n"
@@ -142,8 +145,10 @@ VPN_PAYMENT_MSG = (
     "  Binance ID: 793685010\n"
     "  ⚠️ Send on BSC (BEP20) only — other networks may lose your payment.\n\n"
     "2️⃣ Send your payment receipt screenshot HERE.\n\n"
+    "⚠️ Not for MPT — WireGuard is blocked on the MPT network. "
+    "If you use MPT, message @biggestseller1 before paying.\n\n"
     "⚡ Your VPN configs (4 countries) arrive right after admin confirms. 🙏\n\n"
-    "💳 Biggest VPN ({plan} — {price:,} ကျပ်) မှာယူရန်:\n\n"
+    "💳 WireGuard VPN ({plan} — {price:,} ကျပ်) မှာယူရန်:\n\n"
     "1️⃣ ငွေလွှဲရန်:\n"
     "• KBZPay: 09403720481 (Arkar Myo Win)\n"
     "• WavePay: 09780695959 (Arkar Myo Win)\n"
@@ -155,12 +160,14 @@ VPN_PAYMENT_MSG = (
     "  Binance ID: 793685010\n"
     "  ⚠️ Send on BSC (BEP20) only — other networks may lose your payment.\n\n"
     "2️⃣ ပြေစာ screenshot ကို ဒီမှာပို့ပေးပါ။\n\n"
+    "⚠️ MPT နဲ့ အဆင်မပြေပါ — MPT က WireGuard ကို ပိတ်ထားပါတယ်။ "
+    "MPT သုံးနေရင် ငွေမလွှဲခင် @biggestseller1 ကို အရင် ဆက်သွယ်ပါ။\n\n"
     "⚡ Admin အတည်ပြုပြီးတာနဲ့ VPN config (၄ နိုင်ငံ) ချက်ချင်းရပါမယ်။ 🙏"
 )
 
 # NOTE: Burmese wording below is a DRAFT — owner must verify before final.
 VPN_WELCOME_MSG = (
-    "🎉 Your Biggest VPN is ready! ({plan})\n"
+    "🎉 Your WireGuard VPN is ready! ({plan})\n"
     "Code: {code}\n"
     "Expires: {expires}\n\n"
     "{app_section}"
@@ -179,7 +186,7 @@ VPN_WELCOME_MSG = (
     "💡 TIP: start with Singapore — it's closest and usually fastest.\n\n"
     "❓ Problems? Message @biggestseller1.\n"
     "━━━━━━━━━━━━━━━\n"
-    "🎉 Biggest VPN ရပါပြီ! ({plan})\n"
+    "🎉 WireGuard VPN ရပါပြီ! ({plan})\n"
     "ကုဒ်: {code}\n"
     "သက်တမ်း: {expires} ထိ\n\n"
     "📲 တပ်ဆင်နည်း — တစ်ခါပဲလုပ်ရန် (၂ မိနစ်ခန့်):\n\n"
@@ -207,14 +214,14 @@ VPN_WELCOME_MSG = (
 # WireGuard client for the same servers — it does NOT fix MPT blocking,
 # so no such claim is made here.
 VPN_APP_SECTION = (
-    "📱 EASIER WAY — Biggest VPN app (Android only):\n"
+    "📱 EASIER WAY — WireGuard VPN app (Android only):\n"
     "The app file is attached above (BiggestVPN.apk). Install it, open it, "
     "and enter your code {code} — then tap a country to connect. "
     "No .conf files needed. Your code works on 1 device — the first phone "
     "you activate it on.\n"
     "(iPhone / Windows / Mac: use the WireGuard steps below instead — "
     "the app is Android-only.)\n\n"
-    "📱 ပိုလွယ်တဲ့နည်း — Biggest VPN app (Android သာ):\n"
+    "📱 ပိုလွယ်တဲ့နည်း — WireGuard VPN app (Android သာ):\n"
     "အပေါ်မှာ app file (BiggestVPN.apk) တွဲပေးထားပါတယ်။ Install လုပ်ပြီး "
     "ဖွင့်လိုက်ပါ၊ ပြီးရင် ကုဒ် {code} ကို ရိုက်ထည့်ပါ — "
     "နိုင်ငံတစ်ခုကို နှိပ်လိုက်ရင် ချိတ်ဆက်ပြီးပါပြီ။ "
@@ -226,7 +233,7 @@ VPN_APP_SECTION = (
 
 # NOTE: Burmese wording below is a DRAFT — owner must verify before final.
 # Computer and iPhone setup messages (product page download buttons).
-# There is NO branded Biggest VPN app for computers or iPhone — both use
+# There is NO branded WireGuard VPN app for computers or iPhone — both use
 # the official WireGuard app; the .conf files arrive with the code when
 # the customer buys a plan or starts the free trial.
 VPN_PC_MSG = (
@@ -239,7 +246,7 @@ VPN_PC_MSG = (
     ".conf file. Repeat for the other countries.\n\n"
     "4️⃣ Tap the toggle next to the country you want to connect. "
     "That's it — you're on VPN! ✅\n\n"
-    "There is no separate Biggest VPN app for computers — computers use "
+    "There is no separate WireGuard VPN app for computers — computers use "
     "the official WireGuard app above.\n\n"
     "💻 ကွန်ပျူတာ — WireGuard (Windows, macOS, Linux):\n\n"
     "1️⃣ တရားဝင် WireGuard app အခမဲ့ကို ဒီမှာ download လုပ်ပါ:\n"
@@ -250,7 +257,7 @@ VPN_PC_MSG = (
     "3️⃣ WireGuard ဖွင့် → Add Tunnel → Import from file → "
     ".conf file ရွေး။ ကျန်တာတွေလည်း ဒီလိုပဲလုပ်။\n\n"
     "4️⃣ ချိတ်ဆက်ချင်တဲ့နိုင်ငံ ဘေးက ခလုတ်ကိုနှိပ်။ ရပါပြီ! ✅\n\n"
-    "ကွန်ပျူတာအတွက် Biggest VPN app သီးသန့် မရှိပါဘူး — "
+    "ကွန်ပျူတာအတွက် WireGuard VPN app သီးသန့် မရှိပါဘူး — "
     "တရားဝင် WireGuard app ကိုပဲ သုံးပါတယ်။"
 )
 
@@ -264,8 +271,8 @@ VPN_IOS_MSG = (
     "a .conf file. Repeat for the other countries.\n\n"
     "4️⃣ Tap the toggle next to the country you want to connect. "
     "That's it — you're on VPN! ✅\n\n"
-    "There is no separate Biggest VPN app for iPhone — iPhone uses the "
-    "official WireGuard app above. (Android has its own Biggest VPN "
+    "There is no separate WireGuard VPN app for iPhone — iPhone uses the "
+    "official WireGuard app above. (Android has its own WireGuard VPN "
     "app — see the 📱 Android button.)\n\n"
     "🍎 iPhone — WireGuard:\n\n"
     "1️⃣ တရားဝင် WireGuard app အခမဲ့ကို App Store က download လုပ်ပါ:\n"
@@ -275,9 +282,9 @@ VPN_IOS_MSG = (
     "3️⃣ WireGuard ဖွင့် → + ခလုတ်နှိပ် → Import from file → "
     ".conf file ရွေး။ ကျန်တာတွေလည်း ဒီလိုပဲလုပ်။\n\n"
     "4️⃣ ချိတ်ဆက်ချင်တဲ့နိုင်ငံ ဘေးက ခလုတ်ကိုနှိပ်။ ရပါပြီ! ✅\n\n"
-    "iPhone အတွက် Biggest VPN app သီးသန့် မရှိပါဘူး — "
+    "iPhone အတွက် WireGuard VPN app သီးသန့် မရှိပါဘူး — "
     "တရားဝင် WireGuard app ကိုပဲ သုံးပါတယ်။ (Android ကတော့ ကိုယ်ပိုင် "
-    "Biggest VPN app ရှိပါတယ် — 📱 Android ခလုတ်ကို နှိပ်ပါ။)"
+    "WireGuard VPN app ရှိပါတယ် — 📱 Android ခလုတ်ကို နှိပ်ပါ။)"
 )
 
 
@@ -412,15 +419,34 @@ def kb_vpn_buy(product):
     return {"inline_keyboard": rows}
 
 
+def kb_deliver_vpn(cust_id):
+    """Plan buttons for a manual no-order delivery: tap a WireGuard VPN
+    plan to provision + deliver it in one step, or fall back to typing
+    another product name. Callback data stays well under Telegram's
+    64-byte limit (delvpn:<customer_id>:<plan_short>)."""
+    rows = []
+    for short, label in MANUAL_VPN_PLANS.items():
+        price = next((it["price_ks"] for it in CATALOG
+                      if it["product"] == "WireGuard VPN"
+                      and it["plan"] == label), None)
+        text = (f"🛡️ {label} — {price:,} Ks" if price is not None
+                else f"🛡️ {label}")
+        rows.append([{"text": text,
+                      "callback_data": f"delvpn:{cust_id}:{short}"}])
+    rows.append([{"text": "📝 Other product — type the name",
+                  "callback_data": f"delother:{cust_id}"}])
+    return {"inline_keyboard": rows}
+
+
 def notify_trial_expired(revoked):
     """Tell each expired trial customer (and the admin) their trial ended."""
     for r in revoked:
         tid = r.get("telegram_id")
         if tid:
             api("sendMessage", chat_id=tid,
-                text=("⏰ Your FREE 7-day Biggest VPN trial has ended, "
+                text=("⏰ Your FREE 7-day WireGuard VPN trial has ended, "
                       "so those configs no longer work.\n\n"
-                      "Want to keep going? Open the bot → Biggest VPN "
+                      "Want to keep going? Open the bot → WireGuard VPN "
                       "and pick a paid plan (from 7,000 Ks/month). 🙏"))
         if ADMIN_CHAT_ID:
             api("sendMessage", chat_id=ADMIN_CHAT_ID,
@@ -439,7 +465,7 @@ def trial_sweeper():
         time.sleep(3600)
 
 
-# Biggest VPN Android app (v3 build — a code-login client: the customer
+# WireGuard VPN Android app (v3 build — a code-login client: the customer
 # enters their VPN code in the app and it fetches the configs from the
 # vpn-api; it does NOT import .conf files and does NOT scan QR codes).
 # Shipped in the repo so the bot can send it with sendDocument (17 MB,
@@ -449,7 +475,7 @@ APK_FILENAME = "BiggestVPN.apk"
 
 
 def send_apk(chat_id, caption):
-    """Send the Biggest VPN app APK to a customer. Returns True on
+    """Send the WireGuard VPN app APK to a customer. Returns True on
     success, False if the file is missing from the deploy or Telegram
     refuses it (the caller decides what to tell the customer/admin)."""
     path = os.path.join(BASE_DIR, APK_FILE)
@@ -490,7 +516,7 @@ def send_vpn_configs(chat_id, result):
     app_registered = result.get("app_registered", False)
     apk_ok = send_apk(
         chat_id,
-        "📱 Biggest VPN app for Android (BiggestVPN.apk) — "
+        "📱 WireGuard VPN app for Android (BiggestVPN.apk) — "
         "see the message below for how to use it.")
     if not apk_ok and ADMIN_CHAT_ID:
         api("sendMessage", chat_id=ADMIN_CHAT_ID,
@@ -869,7 +895,7 @@ def handle_message(msg, fwd_map):
             if order and ADMIN_CHAT_ID:
                 plan = order["plan"]
                 price = next((it["price_ks"] for it in CATALOG
-                              if it["product"] == "Biggest VPN"
+                              if it["product"] == "WireGuard VPN"
                               and it["plan"] == plan), 0)
                 api("sendMessage", chat_id=ADMIN_CHAT_ID,
                     text=(f"🛡️ VPN order: {plan} — {price:,} Ks\n"
@@ -978,7 +1004,7 @@ def handle_message(msg, fwd_map):
         cust = vpn_mod.get(code)
         if cust and cust.get("telegram_id"):
             api("sendMessage", chat_id=cust["telegram_id"],
-                text=f"🎉 Your Biggest VPN has been extended until {exp}! "
+                text=f"🎉 Your WireGuard VPN has been extended until {exp}! "
                      "No need to change anything — your existing setup keeps working. ✅")
         return
 
@@ -1048,13 +1074,71 @@ def handle_message(msg, fwd_map):
                  f"Countries: {countries}"]
         if result.get("app_registered"):
             lines.append("📱 App login: registered — the code works in the "
-                         "Biggest VPN app.")
+                         "WireGuard VPN app.")
         else:
             lines.append("⚠️ App registration failed — the code will NOT "
-                         "work in the Biggest VPN app until registered")
+                         "work in the WireGuard VPN app until registered")
         send_threaded(chat_id, "\n".join(lines), msg)
         # .conf files + APK to the admin DM — forward to the customer.
         send_vpn_configs(chat_id, result)
+        return
+
+    if is_admin and text.startswith("/newcode"):
+        # Admin-only: mint an app invite code on demand, for buyers
+        # who paid outside the bot (no pending order to approve).
+        # Works like /vpnprovision: name first, then product + plan.
+        #   /newcode                   -> Claude AI Pro, 1 Month
+        #   /newcode Cucumber          -> Claude 1 Month, for Cucumber
+        #   /newcode Cucumber gpt 3mo  -> Chat GPT Plus, 3 Months
+        # Plans: 1mo, 3mo, 6mo, 1yr. The code goes to this admin chat
+        # to forward manually — it is NOT sent to any customer. The
+        # buyer name is stored as the code's label (like a VPN code
+        # is stored under the customer name).
+        args = text.split()[1:]
+        product_arg, plan_arg, buyer = "claude", "1mo", "manual"
+        rest = args
+        if rest and rest[0].lower() not in ("claude", "gpt"):
+            buyer = rest[0]
+            rest = rest[1:]
+        bad = len(rest) > 2
+        for tok in rest:
+            low = tok.lower()
+            if low in ("claude", "gpt"):
+                product_arg = low
+            elif low in ("1mo", "3mo", "6mo", "1yr"):
+                plan_arg = low
+            else:
+                bad = True
+        products = {"claude": "Claude AI Pro", "gpt": "Chat GPT Plus"}
+        plans = {"1mo": "1 Month", "3mo": "3 Months",
+                 "6mo": "6 Months", "1yr": "1 Year"}
+        product = products[product_arg]
+        plan_short = plans[plan_arg]
+        if bad:
+            send_threaded(chat_id,
+                          "Usage: /newcode [name] [claude|gpt] [1mo|3mo|6mo|1yr]\n"
+                          "(e.g. /newcode, /newcode Cucumber, "
+                          "/newcode Cucumber gpt 3mo)",
+                          msg)
+            return
+        plan = f"Private Access / Unlimited Devices / {plan_short}"
+        ok, code, link = create_app_code(product, plan, buyer)
+        if not ok:
+            send_threaded(chat_id,
+                          f"❌ Code generation failed ({product}, {plan}): {code}",
+                          msg)
+            return
+        send_threaded(chat_id,
+                      f"🎉 {product} code ready for {buyer}!\n\n"
+                      f"📋 Plan: {plan}\n"
+                      f"🔑 Invite code: `{code}`\n"
+                      f"🔗 Or tap to redeem: {link}\n\n"
+                      f"Forward this code to your buyer.",
+                      msg,
+                      reply_markup={"inline_keyboard": [
+                          [{"text": "📋 Copy code",
+                            "copy_text": {"text": code}}]]},
+                      parse_mode="Markdown")
         return
 
     if text.startswith("/start"):
@@ -1210,10 +1294,11 @@ def handle_callback(cb):
         try:
             _, ci, j = data.split(":")
             product = PRODUCTS[CATS[int(ci)]][int(j)]
-            if product == "Biggest VPN":
+            if product == "WireGuard VPN":
                 edit(f"🛡️ {product} — choose a plan:\n"
-                     "⬇️ Download Biggest VPN — for Android, iPhone and computers:\n"
-                     "4 countries included: Singapore, Japan, UK, USA.",
+                     "⬇️ Download WireGuard VPN — for Android, iPhone and computers:\n"
+                     "4 countries included: Singapore, Japan, UK, USA.\n"
+                     "⚠️ Not for MPT — WireGuard is blocked on the MPT network.",
                      kb_vpn_buy(product))
             elif product in APP_PRODUCTS:
                 edit(f"🤖 {product} — choose a plan:\n"
@@ -1279,34 +1364,34 @@ def handle_callback(cb):
         # The app needs an activation code: the customer gets one when
         # they buy a plan or start the free trial.
         if send_apk(chat_id,
-                    "📱 Biggest VPN app for Android (BiggestVPN.apk).\n\n"
+                    "📱 WireGuard VPN app for Android (BiggestVPN.apk).\n\n"
                     "Install it, open it, and enter your activation code.\n"
                     "No code yet? Tap 🎁 FREE 7-Day Trial on the product "
                     "page, or buy a plan — your code arrives with your VPN."):
             edit("📱 App sent — install the file below, then open it and "
                  "enter your activation code.",
-                 kb_vpn_buy("Biggest VPN"))
+                 kb_vpn_buy("WireGuard VPN"))
         else:
             edit("⚠️ The app file isn't available right now — please "
                  "contact @biggestseller1.",
-                 kb_vpn_buy("Biggest VPN"))
+                 kb_vpn_buy("WireGuard VPN"))
     elif data == "vpnpc":
         # Computer setup: official WireGuard app + .conf files, which
         # arrive with the code on purchase / free trial. No branded
         # computer app exists.
-        edit(VPN_PC_MSG, kb_vpn_buy("Biggest VPN"))
+        edit(VPN_PC_MSG, kb_vpn_buy("WireGuard VPN"))
     elif data == "vpnios":
         # iPhone setup: official WireGuard app from the App Store +
         # .conf files on purchase / free trial. No branded iOS app.
-        edit(VPN_IOS_MSG, kb_vpn_buy("Biggest VPN"))
+        edit(VPN_IOS_MSG, kb_vpn_buy("WireGuard VPN"))
     elif data == "vpntrial":
         # Free 7-day trial: auto-delivered, no receipt, one per customer.
         # Only mark the trial used AFTER provisioning succeeds, so a
         # failed setup doesn't burn the customer's one trial.
         if vpn_mod.has_used_trial(chat_id):
             edit("🎁 You've already used your FREE 7-day trial.\n\n"
-                 "Pick a paid plan below to keep using Biggest VPN:",
-                 kb_vpn_buy("Biggest VPN"))
+                 "Pick a paid plan below to keep using WireGuard VPN:",
+                 kb_vpn_buy("WireGuard VPN"))
             return
         edit("🎁 Setting up your FREE 7-day trial… ⚡",
              {"inline_keyboard": []})
@@ -1320,7 +1405,7 @@ def handle_callback(cb):
                 text=(f"🎁 Your FREE trial is live until "
                       f"{result['expires_at'][:10]}!\n\n"
                       "When it ends, those configs stop working. "
-                      "To keep going, open the bot → Biggest VPN "
+                      "To keep going, open the bot → WireGuard VPN "
                       "and buy a paid plan (from 7,000 Ks/month). 🙏"))
             if ADMIN_CHAT_ID:
                 api("sendMessage", chat_id=ADMIN_CHAT_ID,
@@ -1338,7 +1423,7 @@ def handle_callback(cb):
     elif data.startswith("vpnbuy:"):
         plan = data[len("vpnbuy:"):]
         price = next((it["price_ks"] for it in CATALOG
-                      if it["product"] == "Biggest VPN"
+                      if it["product"] == "WireGuard VPN"
                       and it["plan"] == plan), 0)
         orders = load_vpn_orders()
         orders[chat_id] = {"plan": plan, "at": time.time()}
@@ -1348,7 +1433,7 @@ def handle_callback(cb):
                  [{"text": "📋 Copy USDT address",
                    "copy_text": {"text": USDT_ADDRESS}}],
                  [{"text": "⬅️ Plans",
-                   "callback_data": prod_callback("Biggest VPN")}]]},
+                   "callback_data": prod_callback("WireGuard VPN")}]]},
              parse_mode="HTML")
     elif data.startswith("appbuy:"):
         # Customer tapped Buy for Chat GPT Plus / Claude AI Pro.
@@ -1478,6 +1563,26 @@ def handle_callback(cb):
         api("sendMessage", chat_id=chat_id,
             text=f"📦 Delivering to customer {cust_id}.\n"
                  "Which product is this receipt for?\n"
+                 "Tap a WireGuard VPN plan to provision and deliver it "
+                 "automatically, or tap below to type another product name.",
+            reply_markup=kb_deliver_vpn(cust_id))
+    elif data.startswith("delother:"):
+        # Admin wants the typed flow instead: type another product name.
+        if chat_id != ADMIN_CHAT_ID:
+            return
+        try:
+            _, cust_id = data.split(":", 1)
+        except ValueError:
+            return
+        d = load_delivery()
+        delivery = d.get(chat_id)
+        if not delivery or delivery.get("customer") != cust_id:
+            api("sendMessage", chat_id=chat_id,
+                text=f"❌ No pending delivery for {cust_id}.")
+            return
+        api("sendMessage", chat_id=chat_id,
+            text=f"📦 Delivering to customer {cust_id}.\n"
+                 "Which product is this receipt for?\n"
                  "Type the product name (e.g. Spotify Premium), or /cancel.")
     elif data.startswith("decline:"):
         if chat_id != ADMIN_CHAT_ID:
@@ -1514,6 +1619,41 @@ def handle_callback(cb):
                  f"Now send the delivery details for customer "
                  f"{delivery['customer']} — account email/password, code, "
                  "or login info — as your next message.")
+    elif data.startswith("delvpn:"):
+        # Admin tapped a WireGuard VPN plan on a no-order receipt:
+        # provision that plan and deliver it straight to the customer,
+        # exactly like the approved-order (vpnok:) path.
+        if chat_id != ADMIN_CHAT_ID:
+            return
+        try:
+            _, cust_id, plan_short = data.split(":", 2)
+        except ValueError:
+            return
+        plan = MANUAL_VPN_PLANS.get(plan_short)
+        if not plan:
+            return
+        d = load_delivery()
+        delivery = d.get(chat_id)
+        if not delivery or delivery.get("customer") != cust_id:
+            api("sendMessage", chat_id=chat_id,
+                text=f"❌ No pending delivery for {cust_id}.")
+            return
+        api("sendMessage", chat_id=cust_id,
+            text="✅ Payment confirmed! Setting up your VPN… ⚡")
+        ok, result = vpn_mod.provision(cust_id, cust_id, plan)
+        if ok:
+            result["plan"] = plan
+            send_vpn_configs(cust_id, result)
+            api("sendMessage", chat_id=chat_id,
+                text=f"✅ VPN delivered to {cust_id} ({plan}, code {result['code']}).")
+            d.pop(chat_id, None)
+            save_delivery(d)
+        else:
+            # Keep the receipt pending so the admin can tap the plan
+            # button again or fall back to typing a product — nothing is
+            # marked delivered and the customer gets no half-delivery.
+            api("sendMessage", chat_id=chat_id,
+                text=f"❌ VPN provisioning failed for {cust_id}: {result}")
 
 
 def main():
