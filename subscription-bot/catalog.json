@@ -477,28 +477,28 @@
   },
   {
     "category": "VPN",
-    "product": "Biggest VPN",
+    "product": "WireGuard VPN",
     "plan": "1 Month / 1 Device",
     "price_ks": 7000,
     "notes": "4 countries: Singapore, Japan, UK, USA. Instant setup."
   },
   {
     "category": "VPN",
-    "product": "Biggest VPN",
+    "product": "WireGuard VPN",
     "plan": "3 Months / 1 Device",
     "price_ks": 17000,
     "notes": "4 countries: Singapore, Japan, UK, USA. Instant setup."
   },
   {
     "category": "VPN",
-    "product": "Biggest VPN",
+    "product": "WireGuard VPN",
     "plan": "6 Months / 1 Device",
     "price_ks": 30000,
     "notes": "4 countries: Singapore, Japan, UK, USA. Instant setup."
   },
   {
     "category": "VPN",
-    "product": "Biggest VPN",
+    "product": "WireGuard VPN",
     "plan": "1 Year / 1 Device",
     "price_ks": 50000,
     "notes": "4 countries: Singapore, Japan, UK, USA. Instant setup."
