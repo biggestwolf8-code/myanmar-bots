@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stubbed tests for the Biggest VPN APK wiring (no token, no network).
+"""Stubbed tests for the WireGuard VPN APK wiring (no token, no network).
 
 Run from this directory:  python3 test_vpn_app.py
 
@@ -18,6 +18,10 @@ Covers:
     rejected, valid input provisions with the right plan label and an
     empty telegram_id, failures and app-registration failures are
     reported, non-admin messages are ignored
+  - manual no-order delivery: 📦 Deliver offers the four WireGuard VPN
+    plan buttons (+ typed fallback); tapping a plan provisions with the
+    same call as vpnok: and delivers the configs to the customer, a
+    failure keeps the receipt pending, non-admin taps are ignored
   - vpn.provision() registers the code with the vpn-api (stubbed HTTP),
     and renew()/revoke() mirror the change there
   - vpn-api /api/admin/register + /api/login round-trip (Flask test client)
@@ -115,7 +119,7 @@ class BotApkTests(unittest.TestCase):
         })
 
     def test_product_page_has_apk_button(self):
-        kb = bot.kb_vpn_buy("Biggest VPN")
+        kb = bot.kb_vpn_buy("WireGuard VPN")
         callbacks = [b["callback_data"]
                      for row in kb["inline_keyboard"] for b in row]
         self.assertIn("vpnapk", callbacks)
@@ -127,7 +131,7 @@ class BotApkTests(unittest.TestCase):
                              if c.startswith("vpnbuy:")), 4)
 
     def test_product_page_download_buttons_in_order(self):
-        kb = bot.kb_vpn_buy("Biggest VPN")
+        kb = bot.kb_vpn_buy("WireGuard VPN")
         rows = kb["inline_keyboard"]
         self.assertEqual([r[0]["callback_data"] for r in rows[:4]],
                          ["vpnapk", "vpnpc", "vpnios", "vpntrial"])
@@ -143,15 +147,25 @@ class BotApkTests(unittest.TestCase):
 
     def test_product_page_lead_line_names_three_platforms(self):
         ci = bot.CATS.index("VPN")
-        j = bot.PRODUCTS["VPN"].index("Biggest VPN")
+        j = bot.PRODUCTS["VPN"].index("WireGuard VPN")
         self._callback(f"p:{ci}:{j}")
         edits = self.tg.edits()
         self.assertEqual(len(edits), 1)
         text = edits[0][1]["text"]
-        self.assertIn("⬇️ Download Biggest VPN — for Android, iPhone "
+        self.assertIn("⬇️ Download WireGuard VPN — for Android, iPhone "
                       "and computers:", text)
         self.assertIn("4 countries included: Singapore, Japan, UK, USA.",
                       text)
+        self.assertIn("⚠️ Not for MPT — WireGuard is blocked on the MPT "
+                      "network.", text)
+
+    def test_payment_message_warns_mpt_not_supported(self):
+        msg = bot.VPN_PAYMENT_MSG.format(plan="1 Month / 1 Device",
+                                         price=7000)
+        self.assertIn("⚠️ Not for MPT — WireGuard is blocked on the MPT "
+                      "network.", msg)
+        self.assertIn("message @biggestseller1 before paying", msg)
+        self.assertIn("MPT နဲ့ အဆင်မပြေပါ", msg)
 
     def test_vpnpc_callback_shows_computer_message(self):
         self._callback("vpnpc")
@@ -165,7 +179,7 @@ class BotApkTests(unittest.TestCase):
                      "free trial", "official WireGuard app"):
             self.assertIn(word, text)
         # no branded computer app is claimed
-        self.assertIn("no separate Biggest VPN app for computers", text)
+        self.assertIn("no separate WireGuard VPN app for computers", text)
         self.assertNotIn("BiggestVPN.apk", text)
         # the product-page keyboard comes back with the download buttons
         kb = edits[0][1]["reply_markup"]["inline_keyboard"]
@@ -186,7 +200,7 @@ class BotApkTests(unittest.TestCase):
                      "official WireGuard app"):
             self.assertIn(word, text)
         # no branded iPhone app is claimed
-        self.assertIn("no separate Biggest VPN app for iPhone", text)
+        self.assertIn("no separate WireGuard VPN app for iPhone", text)
         self.assertNotIn("BiggestVPN.apk", text)
         kb = edits[0][1]["reply_markup"]["inline_keyboard"]
         callbacks = [b["callback_data"] for row in kb for b in row]
@@ -215,7 +229,7 @@ class BotApkTests(unittest.TestCase):
         msgs = self.tg.messages()
         self.assertEqual(len(msgs), 1)  # welcome only, no admin warning
         text = msgs[0][1]["text"]
-        self.assertIn("📱 EASIER WAY — Biggest VPN app", text)
+        self.assertIn("📱 EASIER WAY — WireGuard VPN app", text)
         self.assertIn("VPN-123456", text)
         self.assertIn("Android-only", text)
         self.assertIn("Install the free", text)  # WireGuard fallback kept
@@ -243,7 +257,7 @@ class BotApkTests(unittest.TestCase):
         rendered = bot.VPN_WELCOME_MSG.format(
             plan="1 Month / 1 Device", code="VPN-123456",
             expires="2026-12-18", app_section="")
-        self.assertIn("🎉 Your Biggest VPN is ready!", rendered)
+        self.assertIn("🎉 Your WireGuard VPN is ready!", rendered)
         self.assertNotIn("{app_section}", rendered)
         self.assertNotIn("EASIER WAY", rendered)
 
@@ -372,7 +386,7 @@ class VpnProvisionCommandTests(unittest.TestCase):
             self._message("/vpnprovision Cucumber 3mo")
         self.assertTrue(any(
             "⚠️ App registration failed — the code will NOT work in the "
-            "Biggest VPN app until registered" in t
+            "WireGuard VPN app until registered" in t
             for t in self._admin_texts()))
 
     def test_non_admin_ignored(self):
@@ -386,6 +400,281 @@ class VpnProvisionCommandTests(unittest.TestCase):
             mock_prov.assert_not_called()
         self.assertFalse(any("VPN-123456" in t
                              for t in self._admin_texts()))
+
+
+class NewCodeCommandTests(unittest.TestCase):
+    """Admin /newcode: mint an app invite code on demand (bot.handle_message)."""
+
+    def setUp(self):
+        self.tg = TelegramRecorder()
+        self.patch_post = mock.patch.object(requests, "post",
+                                            side_effect=self.tg.post)
+        self.patch_post.start()
+        self.addCleanup(self.patch_post.stop)
+
+    def _message(self, text, chat_id="111"):
+        bot.handle_message({"message_id": 1,
+                            "chat": {"id": int(chat_id)},
+                            "text": text}, {})
+
+    def _admin_messages(self):
+        return [m[1] for m in self.tg.messages()
+                if m[1].get("chat_id") == "111"]
+
+    def _admin_texts(self):
+        return [m.get("text", "") for m in self._admin_messages()]
+
+    def test_default_is_claude_one_month(self):
+        with mock.patch.object(bot, "create_app_code",
+                               return_value=(True, "TESTCODE1",
+                                             "https://example.com/i/TESTCODE1")) as mk:
+            self._message("/newcode")
+            mk.assert_called_once_with(
+                "Claude AI Pro",
+                "Private Access / Unlimited Devices / 1 Month",
+                "manual")
+        self.assertTrue(any("TESTCODE1" in t for t in self._admin_texts()))
+        self.assertTrue(any("https://example.com/i/TESTCODE1" in t
+                            for t in self._admin_texts()))
+        # One-tap copy button carries the code.
+        self.assertTrue(any(
+            "Copy code" in json.dumps(m.get("reply_markup", {}))
+            and "TESTCODE1" in json.dumps(m.get("reply_markup", {}))
+            for m in self._admin_messages()))
+
+    def test_gpt_three_months(self):
+        with mock.patch.object(bot, "create_app_code",
+                               return_value=(True, "GPTCODE9",
+                                             "https://example.com/i/GPTCODE9")) as mk:
+            self._message("/newcode gpt 3mo")
+            mk.assert_called_once_with(
+                "Chat GPT Plus",
+                "Private Access / Unlimited Devices / 3 Months",
+                "manual")
+        self.assertTrue(any("GPTCODE9" in t for t in self._admin_texts()))
+
+    def test_buyer_name_labels_the_code(self):
+        # Like /vpnprovision, the name comes first and is stored as
+        # the code's label so the code is tracked per buyer.
+        with mock.patch.object(bot, "create_app_code",
+                               return_value=(True, "CUC12345",
+                                             "https://example.com/i/CUC12345")) as mk:
+            self._message("/newcode Cucumber")
+            mk.assert_called_once_with(
+                "Claude AI Pro",
+                "Private Access / Unlimited Devices / 1 Month",
+                "Cucumber")
+        self.assertTrue(any("for Cucumber" in t
+                            for t in self._admin_texts()))
+        self.assertTrue(any("CUC12345" in t for t in self._admin_texts()))
+
+    def test_name_with_product_and_plan(self):
+        with mock.patch.object(bot, "create_app_code",
+                               return_value=(True, "GPTCUC1",
+                                             "https://example.com/i/GPTCUC1")) as mk:
+            self._message("/newcode Cucumber gpt 3mo")
+            mk.assert_called_once_with(
+                "Chat GPT Plus",
+                "Private Access / Unlimited Devices / 3 Months",
+                "Cucumber")
+        self.assertTrue(any("GPTCUC1" in t for t in self._admin_texts()))
+
+    def test_unknown_product_or_plan_shows_usage(self):
+        with mock.patch.object(bot, "create_app_code") as mk:
+            self._message("/newcode Cucumber netflix")
+            mk.assert_not_called()
+        self.assertTrue(any("Usage: /newcode" in t
+                            for t in self._admin_texts()))
+        with mock.patch.object(bot, "create_app_code") as mk:
+            self._message("/newcode claude 2mo")
+            mk.assert_not_called()
+        self.assertTrue(any("Usage: /newcode" in t
+                            for t in self._admin_texts()))
+
+    def test_generation_failure_reported(self):
+        with mock.patch.object(bot, "create_app_code",
+                               return_value=(False, "boom", None)):
+            self._message("/newcode")
+        self.assertTrue(any("❌ Code generation failed" in t
+                            for t in self._admin_texts()))
+
+    def test_non_admin_ignored(self):
+        with mock.patch.object(bot, "create_app_code") as mk, \
+             mock.patch.object(bot, "save_map"):
+            self._message("/newcode", chat_id="999")
+            mk.assert_not_called()
+        self.assertFalse(any("TESTCODE1" in t
+                             for t in self._admin_texts()))
+
+
+class ManualVpnDeliveryTests(unittest.TestCase):
+    """One-tap WireGuard VPN delivery for no-order receipts.
+
+    Admin taps 📦 Deliver on a receipt with no pending order, picks a
+    plan button, and the bot provisions + delivers exactly like the
+    approved-order (vpnok:) path. The typed flow stays intact via the
+    "Other product" button.
+    """
+
+    def setUp(self):
+        self.tg = TelegramRecorder()
+        self.patch_post = mock.patch.object(requests, "post",
+                                            side_effect=self.tg.post)
+        self.patch_post.start()
+        self.addCleanup(self.patch_post.stop)
+        # In-memory delivery_pending.json so no real state file is touched.
+        self.delivery = {}
+        self.p_load = mock.patch.object(
+            bot, "load_delivery", side_effect=lambda: dict(self.delivery))
+        self.p_save = mock.patch.object(
+            bot, "save_delivery",
+            side_effect=lambda d: (self.delivery.clear(),
+                                   self.delivery.update(d)))
+        self.p_load.start()
+        self.p_save.start()
+        self.addCleanup(self.p_load.stop)
+        self.addCleanup(self.p_save.stop)
+
+    def _callback(self, data, chat_id="111"):
+        bot.handle_callback({
+            "id": "cb1", "data": data,
+            "message": {"chat": {"id": int(chat_id)}, "message_id": 5},
+        })
+
+    def _message(self, text, chat_id="111"):
+        bot.handle_message({"message_id": 1,
+                            "chat": {"id": int(chat_id)},
+                            "text": text}, {})
+
+    def _texts(self, chat_id):
+        return [m[1]["text"] for m in self.tg.messages()
+                if m[1].get("chat_id") == chat_id]
+
+    def test_deliver_offers_vpn_plan_buttons(self):
+        self._callback("deliver:1697785321")
+        self.assertEqual(self.delivery,
+                         {"111": {"customer": "1697785321",
+                                  "step": "product"}})
+        msgs = [m for m in self.tg.messages()
+                if m[1].get("chat_id") == "111"]
+        self.assertEqual(len(msgs), 1)
+        kb = msgs[0][1]["reply_markup"]["inline_keyboard"]
+        callbacks = [b["callback_data"] for row in kb for b in row]
+        self.assertEqual(callbacks, [
+            "delvpn:1697785321:1mo", "delvpn:1697785321:3mo",
+            "delvpn:1697785321:6mo", "delvpn:1697785321:1yr",
+            "delother:1697785321"])
+        texts = [b["text"] for row in kb for b in row]
+        self.assertEqual(texts, [
+            "🛡️ 1 Month / 1 Device — 7,000 Ks",
+            "🛡️ 3 Months / 1 Device — 17,000 Ks",
+            "🛡️ 6 Months / 1 Device — 30,000 Ks",
+            "🛡️ 1 Year / 1 Device — 50,000 Ks",
+            "📝 Other product — type the name"])
+        self.assertIn("Tap a WireGuard VPN plan",
+                      msgs[0][1]["text"])
+
+    def test_callback_data_within_64_bytes(self):
+        kb = bot.kb_deliver_vpn("1697785321")
+        for row in kb["inline_keyboard"]:
+            for b in row:
+                self.assertLessEqual(
+                    len(b["callback_data"].encode()), 64,
+                    b["callback_data"])
+
+    def test_delother_falls_back_to_typed_flow(self):
+        self._callback("deliver:1697785321")
+        self._callback("delother:1697785321")
+        self.assertTrue(any("Type the product name" in t
+                            for t in self._texts("111")))
+        # Entry still at step "product": typing a name goes through the
+        # existing typed flow unchanged.
+        self.assertEqual(self.delivery["111"]["step"], "product")
+        self._message("Udemy Courses")
+        self.assertTrue(any("Product: Udemy Courses" in t
+                            for t in self._texts("111")))
+        self.assertEqual(self.delivery["111"]["step"], "details")
+        self._message("Login: user@example.com / pass123")
+        self.assertTrue(any("🎉 Your Udemy Courses is ready!" in t
+                            for t in self._texts("1697785321")))
+        self.assertTrue(any("✅ Udemy Courses delivered to 1697785321." in t
+                            for t in self._texts("111")))
+        self.assertEqual(self.delivery, {})
+
+    def test_delvpn_provisions_and_delivers(self):
+        result = fake_result(app_registered=True)
+        result["countries"] = ["Singapore", "Japan", "UK", "USA"]
+        self.delivery["111"] = {"customer": "1697785321",
+                                "step": "product"}
+        with mock.patch.object(vpn_mod, "provision",
+                               return_value=(True, result)) as mock_prov:
+            self._callback("delvpn:1697785321:3mo")
+            mock_prov.assert_called_once_with(
+                "1697785321", "1697785321", "3 Months / 1 Device")
+        # Customer: "setting up" notice, then 4 .conf + APK + welcome.
+        self.assertTrue(any("Setting up your VPN" in t
+                            for t in self._texts("1697785321")))
+        docs = self.tg.documents()
+        self.assertEqual(len(docs), 5)
+        self.assertEqual(docs[4][2]["document"][0], "BiggestVPN.apk")
+        self.assertTrue(any("EASIER WAY" in t
+                            for t in self._texts("1697785321")))
+        # Admin: delivery confirmed with code + plan; entry cleared.
+        self.assertTrue(any(
+            "✅ VPN delivered to 1697785321 (3 Months / 1 Device, "
+            "code VPN-123456)." in t for t in self._texts("111")))
+        self.assertEqual(self.delivery, {})
+
+    def test_delvpn_all_plan_buttons_map(self):
+        labels = {"1mo": "1 Month / 1 Device",
+                  "3mo": "3 Months / 1 Device",
+                  "6mo": "6 Months / 1 Device",
+                  "1yr": "1 Year / 1 Device"}
+        for short, label in labels.items():
+            self.delivery["111"] = {"customer": "1697785321",
+                                    "step": "product"}
+            with mock.patch.object(
+                    vpn_mod, "provision",
+                    return_value=(True, fake_result())) as mock_prov:
+                self._callback(f"delvpn:1697785321:{short}")
+                mock_prov.assert_called_once_with(
+                    "1697785321", "1697785321", label)
+            self.assertEqual(self.delivery, {})
+
+    def test_delvpn_failure_keeps_receipt_pending(self):
+        self.delivery["111"] = {"customer": "1697785321",
+                                "step": "product"}
+        with mock.patch.object(vpn_mod, "provision",
+                               return_value=(False,
+                                             "No free IPs on singapore.")):
+            self._callback("delvpn:1697785321:3mo")
+        self.assertTrue(any(
+            "❌ VPN provisioning failed for 1697785321: "
+            "No free IPs on singapore." in t
+            for t in self._texts("111")))
+        self.assertEqual(len(self.tg.documents()), 0)
+        self.assertFalse(any("Your WireGuard VPN is ready" in t
+                             for t in self._texts("1697785321")))
+        # Nothing marked delivered: the entry stays for a retry.
+        self.assertEqual(self.delivery,
+                         {"111": {"customer": "1697785321",
+                                  "step": "product"}})
+
+    def test_delvpn_without_pending_delivery_refused(self):
+        with mock.patch.object(vpn_mod, "provision") as mock_prov:
+            self._callback("delvpn:1697785321:3mo")
+            mock_prov.assert_not_called()
+        self.assertTrue(any("❌ No pending delivery for 1697785321." in t
+                            for t in self._texts("111")))
+        self.assertEqual(len(self.tg.documents()), 0)
+
+    def test_delvpn_non_admin_ignored(self):
+        self.delivery["111"] = {"customer": "1697785321",
+                                "step": "product"}
+        with mock.patch.object(vpn_mod, "provision") as mock_prov:
+            self._callback("delvpn:1697785321:3mo", chat_id="999")
+            mock_prov.assert_not_called()
+        self.assertEqual(len(self.tg.documents()), 0)
 
 
 class VpnApiRegistrationTests(unittest.TestCase):
