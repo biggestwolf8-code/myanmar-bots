@@ -1,4 +1,4 @@
-"""Biggest VPN - WireGuard provisioning for the subscription bot.
+"""WireGuard VPN - WireGuard provisioning for the subscription bot.
 
 Provisions a customer across all 4 VPN servers via SSH:
   - generates one client keypair (reused on all servers)
@@ -60,7 +60,7 @@ PLANS = {
     "1 Year / 1 Device": 365,
 }
 
-# The Biggest VPN Android app logs in through the vpn-api service
+# The WireGuard VPN Android app logs in through the vpn-api service
 # (/api/login), which keeps its OWN customer store. A code issued here is
 # unknown to the API until the bot registers it — without this, the app
 # refuses every bot-issued code with "Invalid code." VPN_API_ADMIN_SECRET
