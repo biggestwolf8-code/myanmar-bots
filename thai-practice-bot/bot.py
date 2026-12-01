@@ -16,7 +16,11 @@ Deploy as a Railway worker. Env vars:
   ANTHROPIC_API_KEY  Claude API key (console.anthropic.com)
   OPENAI_API_KEY     OpenAI API key (platform.openai.com) — needed for voice
   MODEL              Claude model id (default: claude-haiku-4-5-20251001)
-  TTS_VOICE          OpenAI TTS voice (default: onyx, male)
+  TTS_VOICE          OpenAI TTS voice (default: onyx, male) — fallback only
+  TTS_PROVIDER       TTS engine: "openai" (default) or "google" (native Thai)
+  GOOGLE_TTS_API_KEY Google Cloud API key, restricted to Cloud Text-to-Speech
+                     (only needed when TTS_PROVIDER=google)
+  GOOGLE_TTS_VOICE   Google Thai voice (default: th-TH-Chirp3-HD-Achird, male)
   ADMIN_CHAT_ID      Telegram user id of the teacher (full access + commands)
   BOT_USERNAME       Bot username without @ (default: ThaiPractice_Bot)
   DATA_DIR           Directory for codes.json (default: "."; use "/data" with
@@ -45,6 +49,16 @@ ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 MODEL = os.environ.get("MODEL", "claude-haiku-4-5-20251001")
 TTS_VOICE = os.environ.get("TTS_VOICE", "onyx")
+# Native-Thai voice path (Arkar, 2026-11-23): OpenAI's stock voices are
+# optimised for English, so they read Thai with a foreign accent. Google
+# Cloud TTS Chirp 3: HD has native Thai voices in th-TH, including male
+# ones (Achird/Algenib are male; Achernar is female). It is called with a
+# plain API key (?key=...), no service-account JSON and no new library.
+# Cost: $30 per 1M chars, first 1M chars/month free. Falls back to OpenAI
+# (slowed) whenever the Google key is absent or a Google call fails.
+TTS_PROVIDER = os.environ.get("TTS_PROVIDER", "openai").strip().lower()
+GOOGLE_TTS_API_KEY = os.environ.get("GOOGLE_TTS_API_KEY", "").strip()
+GOOGLE_TTS_VOICE = os.environ.get("GOOGLE_TTS_VOICE", "th-TH-Chirp3-HD-Achird")
 ADMIN_CHAT_ID = os.environ.get("ADMIN_CHAT_ID", "")
 BOT_USERNAME = os.environ.get("BOT_USERNAME", "ThaiPractice_Bot")
 DATA_DIR = os.environ.get("DATA_DIR", ".")
@@ -59,8 +73,11 @@ SYSTEM_PROMPT = (
     "TEACH LIKE A REAL SPEAKING TEACHER. Every lesson follows this flow:\n"
     "1. TEACH — Present ONE short, useful Thai sentence or pattern. Show it three ways: "
     "Thai script, simple transliteration with tone marks (e.g. phom yaak gin), and English meaning.\n"
-    "2. BREAK DOWN — Break the sentence into words: each word with its transliteration "
-    "and English meaning, so the student sees how the sentence is built.\n"
+    "2. BREAK DOWN — Break the sentence into words, one word per line, in exactly this "
+    "format so the student can tap each word to hear it spoken on its own: "
+    "`Thai word | transliteration | English meaning` (e.g. `ผม | phom | I`). "
+    "One line per word, no extra words on those lines, so the student sees how the "
+    "sentence is built.\n"
     "3. DRILL — Ask the student to say it out loud: by voice message, or by typing the "
     "transliteration.\n"
     "4. PRODUCE — Ask the student to make their OWN sentence with the same pattern "
@@ -98,6 +115,11 @@ SYSTEM_PROMPT = (
     "🔊ผมอยากกินข้าวผัด🔊\n"
     "---\n"
     "Great choice! That means ...\n\n"
+    "WORDS:\n"
+    "ผม | phom | I\n"
+    "อยาก | yaak | want\n"
+    "กิน | gin | eat\n"
+    "ข้าวผัด | khao phat | fried rice\n\n"
     "IMPORTANT: You are a practice bot, NOT a human teacher. If a student asks about "
     "class schedules, fees, payments, enrollment, or anything administrative — or tries to "
     "talk to you as if you were the teacher — do NOT guess or invent answers. Reply briefly "
@@ -337,11 +359,35 @@ def download_telegram_file(file_id):
         return r.read()
 
 
-def _whisper(audio_bytes):
-    # Auto-detect language: students mix Thai practice with English questions,
-    # so forcing Thai would turn English into gibberish. Thai auto-detection
-    # is reliable (unlike Burmese) — no forcing needed.
+def lesson_listen_hint(user_id):
+    """What to tell Whisper before transcribing this student's voice.
+
+    Returns (language, prompt). In a lesson the student is speaking Thai,
+    so force language="th": auto-detection guesses wrong on short
+    utterances — on 2026-12-02 00:44-00:48 it heard English 3x and
+    Chinese 2x out of 7 tries, Thai only once — and a wrong guess turns
+    ขาย "sell" into ไก่ "chicken": same sound, different tone. The prompt
+    hands Whisper the lesson's own words so it expects them. In /chat
+    mode the student may ask in English, so leave both unset
+    (auto-detect).
+    """
+    if get_mode(user_id) != "lesson":
+        return None, None
+    lesson = last_lesson.get(user_id) or {}
+    bits = [lesson.get("phrase", "")]
+    bits += [w.get("thai", "") for w in lesson.get("words") or []]
+    prompt = " ".join(b for b in bits if b)
+    return "th", prompt or None
+
+
+def _whisper(audio_bytes, language=None, prompt=None):
+    # language="th" forces Thai instead of auto-detect (see
+    # lesson_listen_hint); prompt biases toward the lesson's words.
     data = {"model": "whisper-1", "response_format": "verbose_json", "temperature": 0}
+    if language:
+        data["language"] = language
+    if prompt:
+        data["prompt"] = prompt
     r = requests.post(
         "https://api.openai.com/v1/audio/transcriptions",
         headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
@@ -354,21 +400,155 @@ def _whisper(audio_bytes):
     return out.get("text", "").strip(), out.get("language", "")
 
 
-def whisper_transcribe(audio_bytes, duration=0):
-    text, lang = _whisper(audio_bytes)
-    print(f"whisper: detected={lang} chars={len(text)} dur={duration}s")
+def whisper_transcribe(audio_bytes, duration=0, language=None, prompt=None):
+    text, lang = _whisper(audio_bytes, language=language, prompt=prompt)
+    print(f"whisper: forced={language or '-'} detected={lang} chars={len(text)} "
+          f"dur={duration}s heard={text[:120]!r}")
     return text
 
 
-def tts_speak(text):
+def _google_tts_speak(text, slow=False):
+    """Native Thai voice via Google Cloud TTS (Chirp 3: HD, th-TH).
+
+    Plain API-key auth (?key=...); returns OGG Opus bytes like OpenAI does.
+    speakingRate 0.75 = slow and clear for single words, 0.9 for a phrase.
+    """
+    import base64
+    r = requests.post(
+        f"https://texttospeech.googleapis.com/v1/text:synthesize?key={GOOGLE_TTS_API_KEY}",
+        headers={"Content-Type": "application/json"},
+        json={
+            "input": {"text": text},
+            "voice": {"languageCode": "th-TH", "name": GOOGLE_TTS_VOICE},
+            "audioConfig": {
+                "audioEncoding": "OGG_OPUS",
+                "speakingRate": 0.75 if slow else 0.9,
+            },
+        },
+        timeout=90,
+    )
+    r.raise_for_status()
+    audio = r.json().get("audioContent", "")
+    if not audio:
+        raise RuntimeError("Google TTS returned no audio")
+    return base64.b64decode(audio)
+
+
+def tts_speak(text, slow=False):
+    """Speak Thai text. Google (native Thai) when configured, else OpenAI.
+
+    Word-by-word taps always use slow=True: a single word spoken slowly
+    and clearly. OpenAI speed 0.75 is the same idea, but it is still a
+    stock English-optimised voice reading Thai — not a native Thai voice.
+    NOTE: tts-1 is deprecated by OpenAI and shuts down 2027-01-06; the
+    OpenAI path will need a model move (e.g. gpt-4o-mini-tts) before then.
+    """
+    if TTS_PROVIDER == "google" and GOOGLE_TTS_API_KEY:
+        try:
+            return _google_tts_speak(text, slow=slow)
+        except Exception as e:
+            print(f"Google TTS failed ({type(e).__name__}), falling back to OpenAI:", e)
     r = requests.post(
         "https://api.openai.com/v1/audio/speech",
         headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"},
-        json={"model": "tts-1", "input": text, "voice": TTS_VOICE, "response_format": "opus"},
+        json={"model": "tts-1", "input": text, "voice": TTS_VOICE,
+              "response_format": "opus", "speed": 0.75 if slow else 1.0},
         timeout=90,
     )
     r.raise_for_status()
     return r.content
+
+
+# ---------- word-by-word pronunciation tabs ----------
+
+# user_id -> {"words": [{"thai", "translit", "meaning"}], "phrase": str}
+# Kept in memory only: a redeploy wipes it, and a stale tap then tells the
+# student to ask for the lesson again instead of playing the wrong word.
+last_lesson = {}
+
+WORD_LINE_RE = re.compile(
+    r"^\s*([\u0E00-\u0E7F]+)\s*\|\s*([^|\n]+?)\s*\|\s*([^\n]+?)\s*$", re.MULTILINE)
+
+
+def parse_words(reply):
+    """Words from the lesson's `Thai | transliteration | meaning` lines."""
+    words = []
+    for m in WORD_LINE_RE.finditer(reply or ""):
+        thai, translit, meaning = m.group(1).strip(), m.group(2).strip(), m.group(3).strip()
+        if thai and translit and meaning:
+            words.append({"thai": thai, "translit": translit, "meaning": meaning})
+    return words[:12]
+
+
+def word_keyboard(words, phrase):
+    """Inline 🔊 tabs: one button per word, plus whole-phrase slow/normal."""
+    rows = []
+    row = []
+    for i, w in enumerate(words):
+        row.append({"text": f"🔊 {w['thai']} ({w['translit']})",
+                    "callback_data": f"w:{i}"})
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    if phrase:
+        rows.append([{"text": "🔊 Whole phrase — slow", "callback_data": "w:phrase:slow"},
+                     {"text": "🔊 Whole phrase", "callback_data": "w:phrase"}])
+    return {"inline_keyboard": rows}
+
+
+def handle_word_tap(cq):
+    """A 🔊 word tab was tapped: speak that one word, slowly and clearly."""
+    cq_id = cq.get("id")
+    user_id = (cq.get("from") or {}).get("id")
+    msg = cq.get("message") or {}
+    chat_id = (msg.get("chat") or {}).get("id")
+    data = cq.get("data") or ""
+    lesson = last_lesson.get(user_id) or {}
+    words = lesson.get("words") or []
+    phrase = lesson.get("phrase") or ""
+
+    def answer(text):
+        try:
+            tg("answerCallbackQuery", {"callback_query_id": cq_id, "text": text}, timeout=10)
+        except Exception:
+            pass
+
+    if not chat_id or not user_id:
+        return
+    if not gate_check(chat_id, user_id):
+        answer("Ask your teacher for an invite link first.")
+        return
+    try:
+        if data == "w:phrase":
+            if not phrase:
+                raise ValueError("no phrase stored")
+            audio = tts_speak(phrase)
+            answer("🔊 Whole phrase")
+            send_voice(chat_id, audio, caption=f"🔊 {phrase}")
+        elif data == "w:phrase:slow":
+            if not phrase:
+                raise ValueError("no phrase stored")
+            audio = tts_speak(phrase, slow=True)
+            answer("🔊 Whole phrase — slow")
+            send_voice(chat_id, audio, caption=f"🔊 {phrase} (slow)")
+        elif data.startswith("w:"):
+            idx = int(data.split(":", 1)[1])
+            w = words[idx]
+            audio = tts_speak(w["thai"], slow=True)
+            answer(f"🔊 {w['thai']}")
+            send_voice(chat_id, audio,
+                       caption=f"🔊 {w['thai']} — {w['translit']} ({w['meaning']})")
+        else:
+            answer("")
+    except (ValueError, IndexError, KeyError):
+        answer("That lesson has expired — ask for the lesson again.")
+        send_text(chat_id, "That word tab is from an older lesson — send me a message "
+                           "and I'll teach the next phrase with fresh 🔊 tabs.")
+    except Exception as e:
+        print("word tap failed:", e)
+        answer("Couldn't play that word — try again.")
 
 
 def split_reply(reply):
@@ -412,9 +592,13 @@ def phrase_to_speak(reply):
 
 def send_lesson_turn(chat_id, user_id, reply, thread):
     """Teacher speaks the Thai phrase FIRST (voice), then the written lesson
-    (which asks the student to say it out loud)."""
+    (which asks the student to say it out loud) with 🔊 word tabs attached:
+    tap any word to hear just that word, slowly, in the native Thai voice."""
     speak = phrase_to_speak(reply)
-    print(f"lesson voice: mode={get_mode(user_id)} speak_chars={len(speak)} reply_chars={len(reply)}")
+    words = parse_words(reply)
+    last_lesson[user_id] = {"words": words, "phrase": speak}
+    print(f"lesson voice: mode={get_mode(user_id)} speak_chars={len(speak)} "
+          f"reply_chars={len(reply)} words={len(words)}")
     try:
         voice_bytes = tts_speak(speak)
         print(f"TTS ok: {len(voice_bytes)} bytes")
@@ -422,7 +606,8 @@ def send_lesson_turn(chat_id, user_id, reply, thread):
         print(f"sendVoice ok={bool(res and res.get('ok'))}")
     except Exception as e:
         print(f"voice send failed: {type(e).__name__}: {e}")
-    send_text(chat_id, reply, thread)
+    keyboard = json.dumps(word_keyboard(words, speak)) if words else None
+    send_text(chat_id, reply, thread, keyboard=keyboard)
 
 
 def get_mode(user_id):
@@ -457,6 +642,8 @@ START_MSG = (
     "after every lesson.\n\n"
     "You don't need to type Thai — answer in transliteration or English, "
     "or hold the 🎤 mic button and SPEAK Thai out loud!\n\n"
+    "Every lesson has 🔊 tabs under it — tap any word to hear just that "
+    "word, slowly and clearly, in a native Thai voice.\n\n"
     "Two modes:\n"
     "📚 Lessons (default) — I teach you step by step\n"
     "💬 /chat — free conversation in Thai\n\n"
@@ -494,7 +681,9 @@ def handle_voice(chat_id, user_id, voice, thread):
         pass
     try:
         audio = download_telegram_file(voice["file_id"])
-        transcript = whisper_transcribe(audio, duration)
+        language, prompt = lesson_listen_hint(user_id)
+        transcript = whisper_transcribe(audio, duration,
+                                        language=language, prompt=prompt)
     except Exception as e:
         print("voice download/transcribe failed:", e)
         send_text(chat_id, "I couldn't quite hear that 🎧 — try again?", thread)
@@ -609,6 +798,12 @@ def handle_admin_command(chat_id, user_id, text):
 
 
 def handle_update(u):
+    cq = u.get("callback_query")
+    if cq:
+        # 🔊 word tab tapped (inline keyboard under a lesson message).
+        if (cq.get("data") or "").startswith("w:"):
+            handle_word_tap(cq)
+        return
     msg = u.get("message") or {}
     chat = msg.get("chat", {})
     chat_id = chat.get("id")
