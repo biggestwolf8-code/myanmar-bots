@@ -26,12 +26,12 @@ BOT_TOKEN=<token> ADMIN_CHAT_ID=<your-id> python bot.py
 Optional: `CONTACT_USERNAME=@someone` overrides the order contact
 (default `@biggestseller1`).
 
-## Biggest VPN app (APK)
+## WireGuard VPN app (APK)
 
 The bot ships the Android app, `biggest-vpn.apk` (v3 build, 17 MB), and
 sends it two ways:
 
-- **📱 Download the app (APK)** button on the Biggest VPN product page
+- **📱 Download the app (APK)** button on the WireGuard VPN product page
   — sends the APK to anyone, before buying.
 - **With every delivery** (paid order via ✅ Approve & Deliver, and the
   free 7-day trial) — the APK goes out together with the 4 `.conf`
@@ -85,7 +85,7 @@ over this `catalog.json`.
 
 A customer pays, then sends the receipt screenshot here.
 
-- **Biggest VPN** (tapped Buy first): you get ✅ Approve & Deliver /
+- **WireGuard VPN** (tapped Buy first): you get ✅ Approve & Deliver /
   ❌ Decline — approval auto-generates and sends the VPN configs.
 - **Chat GPT Plus / Claude AI Pro** (tapped Buy first): approval
   auto-generates and sends the invite code.
