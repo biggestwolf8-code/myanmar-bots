@@ -223,6 +223,34 @@ check("my_usage ignores a stale daily bucket",
       and _d.get("total_input") == 5 and _d.get("total_output") == 5,
       f"got {r.json}")
 
+# 10. Invite links must NOT spend the code: opening /i/<code> shows the
+#     claim page (200, code prefilled) and leaves the code unused, even
+#     when opened twice (link previews / double-taps used to burn it).
+LINKCODE = "LINKCODE1"
+A.codes[LINKCODE] = {"used_by": None, "label": "test-link",
+                     "created": "2026-12-02", "used_at": None}
+cl = A.app.test_client()
+r = cl.get(f"/i/{LINKCODE}")
+check("invite link GET returns the claim page, not a redirect",
+      r.status_code == 200 and LINKCODE in r.get_data(as_text=True),
+      f"got {r.status_code}")
+check("invite link GET leaves the code unused",
+      A.codes[LINKCODE].get("used_by") is None)
+r = cl.get(f"/i/{LINKCODE.lower()}")
+check("invite link GET twice still leaves the code unused",
+      r.status_code == 200 and A.codes[LINKCODE].get("used_by") is None,
+      f"got {r.status_code}")
+r = cl.post("/api/redeem", json={"code": LINKCODE})
+check("code redeems via POST after preview-style GETs",
+      r.status_code == 200 and r.json.get("ok"), f"got {r.status_code} {r.json}")
+r = cl.get(f"/i/{LINKCODE}")
+check("invite link GET after use returns 410",
+      r.status_code == 410 and "invalid or already used" in r.get_data(as_text=True),
+      f"got {r.status_code}")
+r = cl.get("/i/NOPE1234")
+check("invite link GET for unknown code returns 410",
+      r.status_code == 410, f"got {r.status_code}")
+
 print(f"\n{len(passed)} passed, {len(failed)} failed")
 if failed:
     print("FAILED:", failed)
