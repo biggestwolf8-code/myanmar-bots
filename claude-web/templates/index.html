@@ -101,7 +101,7 @@
     <button id="tabEmail" onclick="loginTab('email')" style="font-weight:400;opacity:.7">Email login</button>
   </div>
   <div id="codePane">
-    <input id="codeInput" placeholder="INVITE CODE" maxlength="16" autocomplete="off">
+    <input id="codeInput" placeholder="INVITE CODE" maxlength="16" autocomplete="off" value="{{ claim_code|default('') }}">
     <button id="redeemBtn" onclick="redeem()">Start chatting</button>
   </div>
   <div id="emailPane" style="display:none">
@@ -157,6 +157,8 @@
 <script>
 const loginErr = {{ error|default(None)|tojson }};
 if (loginErr) { document.getElementById('loginErr').textContent = loginErr; }
+const claimCode = {{ claim_code|default(None)|tojson }};
+if (claimCode) { const el = document.getElementById('loginErr'); el.textContent = 'Invite code ' + claimCode + ' is ready — tap Start chatting to claim it.'; el.style.color = '#15803d'; }
 
 function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 function fmt(text){
