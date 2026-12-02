@@ -349,13 +349,12 @@ def redeem_link(code):
         from flask import render_template
         return render_template("index.html", logged_in=False,
                                error="This invite link is invalid or already used."), 410
-    sid = secrets.token_hex(16)
-    e["used_by"] = sid
-    e["used_at"] = datetime.datetime.now().isoformat(timespec="seconds")
-    sessions[sid] = {"code": code, "created": e["used_at"]}
-    save_all()
-    session["sid"] = sid
-    return redirect(url_for("index"))
+    # Claim page only: opening the link must NOT spend the code — link
+    # previews and double-taps used to burn it before the buyer ever
+    # tapped anything. The code is spent by POST /api/redeem when the
+    # buyer taps "Start chatting".
+    from flask import render_template
+    return render_template("index.html", logged_in=False, claim_code=code)
 
 
 @app.route("/manifest.json")
