@@ -507,6 +507,55 @@ class NewCodeCommandTests(unittest.TestCase):
                              for t in self._admin_texts()))
 
 
+class ApkCommandTests(unittest.TestCase):
+    """Admin /apk: send the WireGuard VPN app APK to the admin chat
+    (bot.handle_message)."""
+
+    def setUp(self):
+        self.tg = TelegramRecorder()
+        self.patch_post = mock.patch.object(requests, "post",
+                                            side_effect=self.tg.post)
+        self.patch_post.start()
+        self.addCleanup(self.patch_post.stop)
+
+    def _message(self, text, chat_id="111"):
+        bot.handle_message({"message_id": 1,
+                            "chat": {"id": int(chat_id)},
+                            "text": text}, {})
+
+    def _admin_texts(self):
+        return [m[1].get("text", "") for m in self.tg.messages()
+                if m[1].get("chat_id") == "111"]
+
+    def test_sends_apk_to_admin(self):
+        self._message("/apk")
+        docs = self.tg.documents()
+        self.assertEqual(len(docs), 1)
+        self.assertEqual(docs[0][2]["document"][0], "BiggestVPN.apk")
+        self.assertEqual(docs[0][2]["document"][1], EXPECTED_APK_SIZE)
+        self.assertTrue(any("forward it to your customer" in t
+                            for t in self._admin_texts()))
+
+    def test_extra_args_shows_usage(self):
+        self._message("/apk vpn")
+        self.assertEqual(self.tg.documents(), [])
+        self.assertTrue(any("Usage: /apk" in t
+                            for t in self._admin_texts()))
+
+    def test_missing_apk_reported(self):
+        with mock.patch.object(bot, "send_apk", return_value=False):
+            self._message("/apk")
+        self.assertEqual(self.tg.documents(), [])
+        self.assertTrue(any("Could not send the APK" in t
+                            for t in self._admin_texts()))
+
+    def test_non_admin_ignored(self):
+        self._message("/apk", chat_id="999")
+        self.assertEqual(self.tg.documents(), [])
+        self.assertFalse(any("forward it to your customer" in t
+                             for t in self._admin_texts()))
+
+
 class ManualVpnDeliveryTests(unittest.TestCase):
     """One-tap WireGuard VPN delivery for no-order receipts.
 

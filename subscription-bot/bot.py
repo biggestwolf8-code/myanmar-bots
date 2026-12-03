@@ -96,6 +96,8 @@ COMMANDS_TEXT_ADMIN = COMMANDS_TEXT + (
     "/newcode [name] [claude|gpt] [1mo|3mo|6mo|1yr] — mint an app invite code\n"
     "  (e.g. /newcode, /newcode Cucumber, /newcode Cucumber gpt 3mo;\n"
     "  no args = Claude 1 Month)\n"
+    "/apk — send the WireGuard VPN app APK to this chat\n"
+    "  (forward it to your customer)\n"
     "/setrate CODE mmk_per_unit — add/update a currency rate\n"
     "  (e.g. /setrate THB 1500 means 1 THB = 1,500 Ks)\n"
     "/updaterates — refresh all rates from online USD rates\n"
@@ -1139,6 +1141,27 @@ def handle_message(msg, fwd_map):
                           [{"text": "📋 Copy code",
                             "copy_text": {"text": code}}]]},
                       parse_mode="Markdown")
+        return
+
+    if is_admin and text.startswith("/apk"):
+        # Admin-only: send the WireGuard VPN app APK to this admin chat,
+        # so it can be forwarded to a customer (same file the product
+        # page and purchase/trial delivery send).
+        if text.split() != ["/apk"]:
+            send_threaded(chat_id,
+                          "Usage: /apk — sends the WireGuard VPN app APK "
+                          "to this chat.", msg)
+            return
+        ok = send_apk(chat_id,
+                      "📱 WireGuard VPN app for Android (BiggestVPN.apk).")
+        if ok:
+            send_threaded(chat_id,
+                          "📱 APK sent above — forward it to your customer.",
+                          msg)
+        else:
+            send_threaded(chat_id,
+                          "❌ Could not send the APK — biggest-vpn.apk is "
+                          "missing from the bot's files.", msg)
         return
 
     if text.startswith("/start"):
