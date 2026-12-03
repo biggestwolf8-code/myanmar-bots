@@ -50,6 +50,8 @@ import bot  # noqa: E402
 EXPECTED_APK_SHA256 = (
     "77ec3d190ec901805ac697f4fab74e9d0cb8000e70e39662581e3da161eea51b")
 EXPECTED_APK_SIZE = 16960199
+EXPECTED_CLAUDE_APK_SIZE = 21289
+EXPECTED_GPT_APK_SIZE = 21289
 
 
 class FakeResp:
@@ -536,8 +538,33 @@ class ApkCommandTests(unittest.TestCase):
         self.assertTrue(any("forward it to your customer" in t
                             for t in self._admin_texts()))
 
+    def test_claude_sends_claude_apk(self):
+        self._message("/apk claude")
+        docs = self.tg.documents()
+        self.assertEqual(len(docs), 1)
+        self.assertEqual(docs[0][2]["document"][0], "ClaudeAIPro.apk")
+        self.assertEqual(docs[0][2]["document"][1],
+                         EXPECTED_CLAUDE_APK_SIZE)
+        self.assertTrue(any("forward it to your customer" in t
+                            for t in self._admin_texts()))
+
+    def test_gpt_sends_gpt_apk(self):
+        self._message("/apk gpt")
+        docs = self.tg.documents()
+        self.assertEqual(len(docs), 1)
+        self.assertEqual(docs[0][2]["document"][0], "ChatGPTPlus.apk")
+        self.assertEqual(docs[0][2]["document"][1], EXPECTED_GPT_APK_SIZE)
+        self.assertTrue(any("forward it to your customer" in t
+                            for t in self._admin_texts()))
+
     def test_extra_args_shows_usage(self):
-        self._message("/apk vpn")
+        self._message("/apk claude extra")
+        self.assertEqual(self.tg.documents(), [])
+        self.assertTrue(any("Usage: /apk" in t
+                            for t in self._admin_texts()))
+
+    def test_unknown_app_shows_usage(self):
+        self._message("/apk netflix")
         self.assertEqual(self.tg.documents(), [])
         self.assertTrue(any("Usage: /apk" in t
                             for t in self._admin_texts()))

@@ -96,8 +96,9 @@ COMMANDS_TEXT_ADMIN = COMMANDS_TEXT + (
     "/newcode [name] [claude|gpt] [1mo|3mo|6mo|1yr] — mint an app invite code\n"
     "  (e.g. /newcode, /newcode Cucumber, /newcode Cucumber gpt 3mo;\n"
     "  no args = Claude 1 Month)\n"
-    "/apk — send the WireGuard VPN app APK to this chat\n"
-    "  (forward it to your customer)\n"
+    "/apk [vpn|claude|gpt] — send an app APK to this chat\n"
+    "  (/apk = WireGuard VPN; /apk claude = Claude AI Pro;\n"
+    "  /apk gpt = Chat GPT Plus — forward it to your customer)\n"
     "/setrate CODE mmk_per_unit — add/update a currency rate\n"
     "  (e.g. /setrate THB 1500 means 1 THB = 1,500 Ks)\n"
     "/updaterates — refresh all rates from online USD rates\n"
@@ -475,12 +476,25 @@ def trial_sweeper():
 APK_FILE = "biggest-vpn.apk"
 APK_FILENAME = "BiggestVPN.apk"
 
+# Other installable apps the bot can send on /apk: key -> (repo file,
+# filename the customer sees, caption). The Claude/GPT apps are WebView
+# wrappers around the web apps (source ~/workspace/app-wrappers/).
+APP_APKS = {
+    "vpn": (APK_FILE, APK_FILENAME,
+            "📱 WireGuard VPN app for Android (BiggestVPN.apk)."),
+    "claude": ("claude-app.apk", "ClaudeAIPro.apk",
+               "🤖 Claude AI Pro app for Android (ClaudeAIPro.apk)."),
+    "gpt": ("gpt-app.apk", "ChatGPTPlus.apk",
+            "🤖 Chat GPT Plus app for Android (ChatGPTPlus.apk)."),
+}
 
-def send_apk(chat_id, caption):
-    """Send the WireGuard VPN app APK to a customer. Returns True on
-    success, False if the file is missing from the deploy or Telegram
-    refuses it (the caller decides what to tell the customer/admin)."""
-    path = os.path.join(BASE_DIR, APK_FILE)
+
+def send_apk(chat_id, caption, filename=APK_FILE, display=APK_FILENAME):
+    """Send an app APK to a chat. Defaults to the WireGuard VPN app.
+    Returns True on success, False if the file is missing from the
+    deploy or Telegram refuses it (the caller decides what to tell
+    the customer/admin)."""
+    path = os.path.join(BASE_DIR, filename)
     try:
         f = open(path, "rb")
     except OSError:
@@ -489,7 +503,7 @@ def send_apk(chat_id, caption):
     with f:
         r = requests.post(
             f"{API}/sendDocument", data={"chat_id": chat_id, "caption": caption},
-            files={"document": (APK_FILENAME, f,
+            files={"document": (display, f,
                                 "application/vnd.android.package-archive")},
             timeout=120)
     if not r.json().get("ok"):
@@ -1144,23 +1158,27 @@ def handle_message(msg, fwd_map):
         return
 
     if is_admin and text.startswith("/apk"):
-        # Admin-only: send the WireGuard VPN app APK to this admin chat,
-        # so it can be forwarded to a customer (same file the product
-        # page and purchase/trial delivery send).
-        if text.split() != ["/apk"]:
+        # Admin-only: send an app APK to this admin chat, to forward
+        # to a customer. No arg = the WireGuard VPN app (same file the
+        # product page and purchase/trial delivery send).
+        parts = text.split()
+        which = parts[1].lower() if len(parts) == 2 else "vpn"
+        if len(parts) > 2 or which not in APP_APKS:
             send_threaded(chat_id,
-                          "Usage: /apk — sends the WireGuard VPN app APK "
-                          "to this chat.", msg)
+                          "Usage: /apk [vpn|claude|gpt]\n"
+                          "  /apk — WireGuard VPN app\n"
+                          "  /apk claude — Claude AI Pro app\n"
+                          "  /apk gpt — Chat GPT Plus app", msg)
             return
-        ok = send_apk(chat_id,
-                      "📱 WireGuard VPN app for Android (BiggestVPN.apk).")
+        filename, display, caption = APP_APKS[which]
+        ok = send_apk(chat_id, caption, filename, display)
         if ok:
             send_threaded(chat_id,
                           "📱 APK sent above — forward it to your customer.",
                           msg)
         else:
             send_threaded(chat_id,
-                          "❌ Could not send the APK — biggest-vpn.apk is "
+                          f"❌ Could not send the APK — {filename} is "
                           "missing from the bot's files.", msg)
         return
 
