@@ -21,7 +21,7 @@ MAX_TOKENS = int(os.environ.get("MAX_TOKENS", "4000"))
 INPUT_RATE = float(os.environ.get("INPUT_RATE", "2.0"))
 OUTPUT_RATE = float(os.environ.get("OUTPUT_RATE", "10.0"))
 # image generation ($ per image estimate; override via env)
-IMAGE_MODEL = os.environ.get("IMAGE_MODEL", "gpt-image-1")
+IMAGE_MODEL = os.environ.get("IMAGE_MODEL", "dall-e-3")
 IMAGE_COST = float(os.environ.get("IMAGE_COST", "0.04"))
 
 
