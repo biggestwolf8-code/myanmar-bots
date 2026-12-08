@@ -24,6 +24,10 @@ import vpn as vpn_mod
 import currency as currency_mod
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# Railway volume support (same pattern as vpn.py): when DATA_DIR is set,
+# runtime state files live there so they survive redeploys; static
+# assets (catalog, APKs, photos) stay under BASE_DIR.
+DATA_DIR = os.environ.get("DATA_DIR", "").strip() or BASE_DIR
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 ADMIN_CHAT_ID = os.environ.get("ADMIN_CHAT_ID", "").strip()
 CONTACT = os.environ.get("CONTACT_USERNAME", "@biggestseller1").strip() or "@biggestseller1"
@@ -34,7 +38,7 @@ if not ADMIN_CHAT_ID:
     print("WARNING: ADMIN_CHAT_ID not set - questions can't be forwarded.")
 
 API = f"https://api.telegram.org/bot{BOT_TOKEN}"
-STATE_FILE = os.path.join(BASE_DIR, "forward_map.json")
+STATE_FILE = os.path.join(DATA_DIR, "forward_map.json")
 
 with open(os.path.join(BASE_DIR, "catalog.json"), encoding="utf-8") as f:
     CATALOG = json.load(f)
@@ -108,10 +112,10 @@ COMMANDS_TEXT_ADMIN = COMMANDS_TEXT + (
 # ---------- VPN purchase flow ----------
 # Pending VPN orders: customer chat_id -> plan label. Set when they tap Buy,
 # cleared when the receipt arrives (forwarded to admin for approval).
-VPN_ORDERS_FILE = os.path.join(BASE_DIR, "vpn_pending.json")
+VPN_ORDERS_FILE = os.path.join(DATA_DIR, "vpn_pending.json")
 
 # Pending app orders: customer chat_id -> {product, plan}. For Chat GPT Plus / Claude AI Pro.
-APP_ORDERS_FILE = os.path.join(BASE_DIR, "app_pending.json")
+APP_ORDERS_FILE = os.path.join(DATA_DIR, "app_pending.json")
 
 # Web app URLs for instant code generation
 APP_URLS = {
@@ -325,7 +329,7 @@ def save_app_orders(d):
 # candidates}. Set when the admin taps 📦 Deliver on a receipt that had
 # no pending VPN/app order. One delivery at a time; a second tap
 # replaces it.
-DELIVERY_FILE = os.path.join(BASE_DIR, "delivery_pending.json")
+DELIVERY_FILE = os.path.join(DATA_DIR, "delivery_pending.json")
 
 
 def load_delivery():
@@ -465,6 +469,11 @@ def trial_sweeper():
                 notify_trial_expired(revoked)
         except Exception as e:
             print("Trial sweeper error:", e)
+        try:
+            # Re-add peers after a node reboot (no-op when peers exist).
+            vpn_mod.resync_peers()
+        except Exception as e:
+            print("Peer resync error:", e)
         time.sleep(3600)
 
 
@@ -519,7 +528,7 @@ def send_vpn_configs(chat_id, result):
     (result["app_registered"]) — otherwise the app login would fail and
     the customer only gets the WireGuard steps, while the admin is told
     the registration failed."""
-    for srv in ("singapore", "japan", "uk", "usa"):
+    for srv in result["configs"]:
         country = vpn_mod.SERVERS[srv]["country"]
         filename = f"BiggestVPN-{country}.conf"
         content = result["configs"][srv]
