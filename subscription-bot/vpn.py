@@ -1,54 +1,64 @@
-"""WireGuard VPN - WireGuard provisioning for the subscription bot.
+"""WireGuard VPN - provisioning for the subscription bot.
 
-Provisions a customer across all 4 VPN servers via SSH:
-  - generates one client keypair (reused on all servers)
-  - adds the peer to each server's wg0 (persistent via wg-quick save)
-  - returns 4 .conf file contents keyed by country
+Provisions a customer on the GCP v2 WireGuard node(s) via each node's
+TLS agent API (https://<host>:8443), instead of the retired servers
+(which were reached over SSH).
 
-Customer records live in vpn_customers.json next to this file.
+Per node the flow is:
+  - generate one client keypair (reused on all nodes)
+  - allocate the next free IP from the local customer file
+  - GET /health for the node's LIVE server public key
+  - POST /peers/add {client_pubkey, assigned_ip "<ip>/32"}
+  - build the .conf (same format as vpn-v2 controller_bot.py:
+    DNS = node server IP, MTU 1420, endpoint host:51820,
+    PersistentKeepalive 25)
+
+SERVERS is a generic dict of node entries (id -> host, country, subnet,
+server_ip, cert) and can hold 1 or 4 nodes; every loop iterates it, so
+adding a node is one dict entry. It holds all four countries now:
+Singapore is live; Japan / UK / USA have host=None until their VMs
+are built, and every loop skips a node with no host, so the live
+node(s) keep selling while the rest are pending.
+
+Customer records live in vpn_customers.json (under DATA_DIR when set,
+else next to this file).
 """
 import base64
 import json
 import os
 from datetime import datetime, timedelta, timezone
 
+import requests
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CUSTOMERS_FILE = os.path.join(BASE_DIR, "vpn_customers.json")
-SSH_KEY = os.path.join(BASE_DIR, "vpn_ssh_key")
+# Railway volume support (same pattern as vpn-api): when DATA_DIR is set,
+# the customer + trial files live there so they survive redeploys.
+DATA_DIR = os.environ.get("DATA_DIR", "").strip() or BASE_DIR
+CUSTOMERS_FILE = os.path.join(DATA_DIR, "vpn_customers.json")
+TRIALS_FILE = os.path.join(DATA_DIR, "vpn_trials.json")
 
-
-def _ensure_ssh_key():
-    """Write the SSH private key from the VPN_SSH_KEY env var if not on disk.
-    Railway doesn't get the key from git (it's gitignored), so it must be
-    set as an env var on the service."""
-    if os.path.exists(SSH_KEY):
-        return True
-    key_data = os.environ.get("VPN_SSH_KEY", "").strip()
-    if not key_data:
-        return False
-    # env var may have literal \n if pasted awkwardly
-    key_data = key_data.replace("\\n", "\n")
-    if not key_data.endswith("\n"):
-        key_data += "\n"
-    with open(SSH_KEY, "w", encoding="utf-8") as fh:
-        fh.write(key_data)
-    os.chmod(SSH_KEY, 0o600)
-    return True
-
+# Generic node list: one entry per WireGuard node, same schema each.
+# Add a node by adding one entry here (id, host, country, subnet,
+# server_ip, cert) — no logic change needed. Four countries: Singapore
+# is live; Japan / UK / USA have host=None until their GCP VMs are
+# built (certs arrive with them) and are skipped until then.
 SERVERS = {
-    "singapore": {"host": "149.28.150.78", "country": "Singapore",
-                  "subnet": "10.8.0", "server_ip": "10.8.0.1"},
-    "japan":     {"host": "45.32.62.209",  "country": "Japan",
-                  "subnet": "10.9.0", "server_ip": "10.9.0.1"},
-    "uk":        {"host": "136.244.65.38", "country": "UK",
-                  "subnet": "10.10.0", "server_ip": "10.10.0.1"},
-    "usa":       {"host": "149.248.11.196", "country": "USA",
-                  "subnet": "10.11.0", "server_ip": "10.11.0.1"},
+    "singapore": {"host": "34.143.232.211", "country": "Singapore",
+                  "subnet": "10.66.66", "server_ip": "10.66.66.1",
+                  "cert": "certs/sg-cert.pem"},
+    "japan": {"host": "34.146.164.146", "country": "Japan",
+              "subnet": "10.67.66", "server_ip": "10.67.66.1",
+              "cert": "certs/jp-cert.pem"},
+    "uk": {"host": "34.39.96.141", "country": "UK",
+           "subnet": "10.68.66", "server_ip": "10.68.66.1",
+           "cert": "certs/uk-cert.pem"},
+    "usa": {"host": "35.224.177.1", "country": "USA",
+            "subnet": "10.69.66", "server_ip": "10.69.66.1",
+            "cert": "certs/us-cert.pem"},
 }
-WG_PORT = 443
-# .1 = server; Singapore .2 = Arkar's phone (never touch)
-RESERVED = {"singapore": {"10.8.0.1", "10.8.0.2"},
-            "japan": {"10.9.0.1"}, "uk": {"10.10.0.1"}, "usa": {"10.11.0.1"}}
+AGENT_PORT = 8443
+WG_PORT = 51820  # node WireGuard listen port (endpoint port)
+
 
 # plan label -> days
 TRIAL_PLAN = "7-Day Trial / 1 Device"
@@ -91,9 +101,9 @@ def _api_post(path, payload, timeout=20):
 def register_app_code(code, record, configs):
     """Register a bot-provisioned customer with the vpn-api so the
     Android app can log in with this code. The peers already exist (the
-    bot created them over SSH) — this only stores the code + configs +
-    expiry in the API's store. Returns True on success, False (with a
-    printed warning) otherwise."""
+    bot created them via the node agent API) — this only stores the code
+    + configs + expiry in the API's store. Returns True on success,
+    False (with a printed warning) otherwise."""
     if not VPN_API_ADMIN_SECRET:
         print("WARNING: VPN_API_ADMIN_SECRET not set — code", code,
               "not registered with the app API.")
@@ -126,11 +136,6 @@ def _api_renew_revoke(path, code, days=None):
     ok, resp = _api_post(path, payload)
     if not ok or not resp.get("ok"):
         print(f"WARNING: app API {path} failed for", code, ":", resp)
-
-# One trial per Telegram ID, ever — recorded separately from
-# vpn_customers.json, because revoke() deletes the customer record on
-# expiry. Without this file, an expired trial customer could claim again.
-TRIALS_FILE = os.path.join(BASE_DIR, "vpn_trials.json")
 
 
 def _load_trials():
@@ -176,64 +181,136 @@ def _save(data):
     os.replace(tmp, CUSTOMERS_FILE)
 
 
-def _ssh(host, command, timeout=30):
-    import paramiko
-    if not _ensure_ssh_key():
-        return False, "VPN SSH key not installed (set VPN_SSH_KEY env var)."
-    c = paramiko.SSHClient()
-    c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    try:
-        pkey = paramiko.Ed25519Key.from_private_key_file(SSH_KEY)
-        c.connect(host, username="root", pkey=pkey, timeout=15,
-                  banner_timeout=15, auth_timeout=15)
-        _, out, err = c.exec_command(command, timeout=timeout)
-        code = out.channel.recv_exit_status()
-        o = out.read().decode("utf-8", "replace").strip()
-        e = err.read().decode("utf-8", "replace").strip()
-        return (True, o) if code == 0 else (False, f"exit {code}: {e or o}")
-    except Exception as ex:
-        return False, f"SSH failed: {ex}"
-    finally:
-        try:
-            c.close()
-        except Exception:
-            pass
+# ------------------------------------------------------- node agent client ---
+
+def _node_live(node_id):
+    """True when a node has a host (its VM exists). Nodes with
+    host=None are pending — provision/revoke/resync skip them so a
+    partial setup still sells the live nodes."""
+    return bool(SERVERS[node_id].get("host"))
 
 
-def _next_ip(server):
-    """Next free client IP in the server's subnet.
+def _cert_path(node_id):
+    """Absolute path of a node's pinned TLS cert (relative paths are
+    resolved against this module's directory)."""
+    cert = SERVERS[node_id]["cert"]
+    return cert if os.path.isabs(cert) else os.path.join(BASE_DIR, cert)
 
-    Consults the server's LIVE peer list (via SSH) as well as the bot's own
-    customer file: vpn-api sales and manual provisioning allocate from the
-    same subnets, and their allocations are invisible to this file. Without
-    the live check, the bot could hand out an IP another peer already owns
-    (e.g. Singapore 10.8.0.3 = customer Nyi) and WireGuard would steal it.
+
+def _agent_secret():
+    """AGENT_API_SECRET from the environment only. Raises loudly when it
+    is missing — provisioning must never proceed without auth, and must
+    never fall back to unverified TLS."""
+    secret = os.environ.get("AGENT_API_SECRET", "").strip()
+    if not secret:
+        raise RuntimeError(
+            "AGENT_API_SECRET is not set — cannot talk to the VPN node "
+            "agent. Set it to the same value as the node's agent secret.")
+    return secret
+
+
+def _agent_request(node_id, method, path, payload=None, timeout=10):
+    """One authenticated call to a node's agent API.
+
+    Returns (ok, data, status): on success data is the parsed JSON (or
+    raw text when the body is not JSON); on an HTTP error data is an
+    error string and status is the HTTP code; on a transport error
+    status is None. TLS is always verified against the node's pinned
+    cert file — TLS verification is never skipped.
     """
-    used = set(RESERVED.get(server, set()))
+    info = SERVERS[node_id]
+    if not info.get("host"):
+        raise RuntimeError(
+            f"Node {node_id} has no host configured yet — its VM has "
+            "not been built. Skipped by the callers; this is only "
+            "reached if a caller forgets the check.")
+    cert = _cert_path(node_id)
+    if not os.path.exists(cert):
+        raise RuntimeError(
+            f"Node TLS cert missing for {node_id}: {cert} — copy the "
+            "node's cert.pem to certs/ before provisioning.")
+    url = f"https://{info['host']}:{AGENT_PORT}{path}"
+    headers = {"x-api-key": _agent_secret()}
+    try:
+        if method == "GET":
+            r = requests.get(url, headers=headers, verify=cert,
+                             timeout=timeout)
+        else:
+            r = requests.post(url, json=payload, headers=headers,
+                              verify=cert, timeout=timeout)
+    except requests.RequestException as e:
+        return False, str(e), None
+    if r.status_code >= 400:
+        return False, f"HTTP {r.status_code}: {r.text.strip()}", r.status_code
+    try:
+        return True, r.json(), r.status_code
+    except ValueError:
+        return True, r.text, r.status_code
+
+
+def _agent_get(node_id, path, timeout=10):
+    return _agent_request(node_id, "GET", path, timeout=timeout)
+
+
+def _agent_post(node_id, path, payload, timeout=10):
+    return _agent_request(node_id, "POST", path, payload=payload,
+                          timeout=timeout)
+
+
+def _next_ip(node_id):
+    """Next free client IP in the node's subnet, from the LOCAL customer
+    file only.
+
+    The agent has no peer-list endpoint (only an active_peers COUNT in
+    /health), so no live check is possible here. Collisions are prevented
+    by splitting the subnet instead: this shop allocates .2-.127, while
+    the vpn-v2 controller allocates .128-.254, so the two allocators
+    never hand out the same address. Gateway .1 is reserved.
+    """
+    used = {SERVERS[node_id]["server_ip"]}
     for cust in _load().values():
-        ip = (cust.get("ips") or {}).get(server)
+        ip = (cust.get("ips") or {}).get(node_id)
         if ip:
             used.add(ip)
-    ok, out = _ssh(SERVERS[server]["host"], "wg show wg0 allowed-ips")
-    if ok:
-        for line in out.splitlines():
-            parts = line.split()
-            for p in parts[1:]:
-                for ip in p.split(","):
-                    used.add(ip.split("/")[0].strip())
-    base = SERVERS[server]["subnet"]
-    for i in range(3, 255):
+    base = SERVERS[node_id]["subnet"]
+    for i in range(2, 128):
         cand = f"{base}.{i}"
         if cand not in used:
             return cand
     return None
 
 
-def provision(name, telegram_id, plan_label):
-    """Create a VPN customer on all 4 servers.
+def _build_config(client_priv, ip, server_pub, node_id):
+    """Client .conf in the vpn-v2 controller's exact format."""
+    info = SERVERS[node_id]
+    return (
+        "[Interface]\n"
+        f"PrivateKey = {client_priv}\n"
+        f"Address = {ip}/32\n"
+        f"DNS = {info['server_ip']}\n"
+        "MTU = 1420\n\n"
+        "[Peer]\n"
+        f"PublicKey = {server_pub}\n"
+        f"Endpoint = {info['host']}:{WG_PORT}\n"
+        "AllowedIPs = 0.0.0.0/0, ::/0\n"
+        "PersistentKeepalive = 25\n")
 
-    Returns (ok, result): result is a dict with code, configs, expires_at
-    on success, or an error string on failure.
+
+def provision(name, telegram_id, plan_label, expires_at=None):
+    """Create a VPN customer on every live node in SERVERS.
+
+    Nodes with no host yet (VM not built) are skipped cleanly — the
+    customer still gets configs for every live node, and the returned
+    "countries" lists only the nodes actually provisioned.
+
+    expires_at (ISO string or datetime, optional) overrides the usual
+    now + plan days — for later migration use; when omitted the expiry
+    is computed from the plan as before.
+
+    Returns (ok, result): result is a dict with code, configs,
+    expires_at, countries, app_registered on success, or an error
+    string on failure. On any live-node failure nothing is saved — the
+    caller never gets a half-provisioned customer.
     """
     days = PLANS.get(plan_label)
     if not days:
@@ -254,27 +331,61 @@ def provision(name, telegram_id, plan_label):
     client_priv = base64.b64encode(raw_priv).decode()
     client_pub = base64.b64encode(raw_pub).decode()
 
-    ips, configs = {}, {}
-    for srv, info in SERVERS.items():
-        ip = _next_ip(srv)
-        if not ip:
-            return False, f"No free IPs on {srv}."
-        ok, srv_pub = _ssh(info["host"], "wg show wg0 public-key")
-        if not ok:
-            return False, f"{srv}: {srv_pub}"
-        ok, out = _ssh(info["host"],
-                       f"wg set wg0 peer {client_pub} allowed-ips {ip}/32 "
-                       f"&& wg-quick save wg0 && echo OK")
-        if not ok:
-            return False, f"{srv}: {out}"
-        ips[srv] = ip
-        configs[srv] = (
-            f"[Interface]\nPrivateKey = {client_priv}\nAddress = {ip}/32\n"
-            f"DNS = 1.1.1.1\n\n[Peer]\nPublicKey = {srv_pub.strip()}\n"
-            f"Endpoint = {info['host']}:{WG_PORT}\nAllowedIPs = 0.0.0.0/0\n"
-            f"PersistentKeepalive = 25\n")
-
     now = datetime.now(timezone.utc)
+    if expires_at is None:
+        expiry = (now + timedelta(days=days)).isoformat()
+    elif isinstance(expires_at, datetime):
+        expiry = expires_at.isoformat()
+    else:
+        expiry = str(expires_at)
+
+    ips, configs = {}, {}
+    added = []  # nodes whose peer was already added, for rollback
+    try:
+        for node_id, info in SERVERS.items():
+            if not _node_live(node_id):
+                print(f"Skipping {node_id}: no host yet (VM not built).")
+                continue
+            ip = _next_ip(node_id)
+            if not ip:
+                raise RuntimeError(f"No free IPs on {node_id}.")
+            ok, health, _status = _agent_get(node_id, "/health")
+            if not ok:
+                raise RuntimeError(f"{node_id}: {health}")
+            if not isinstance(health, dict):
+                raise RuntimeError(f"{node_id}: /health returned "
+                                   "an unexpected response.")
+            server_pub = health.get("server_public_key")
+            if not server_pub:
+                raise RuntimeError(f"{node_id}: /health returned no "
+                                   "server_public_key.")
+            ok, resp, _status = _agent_post(
+                node_id, "/peers/add",
+                {"client_pubkey": client_pub,
+                 "assigned_ip": f"{ip}/32"})
+            if not ok:
+                raise RuntimeError(f"{node_id}: {resp}")
+            added.append(node_id)
+            ips[node_id] = ip
+            configs[node_id] = _build_config(client_priv, ip,
+                                             server_pub.strip(), node_id)
+    except RuntimeError as e:
+        # Roll back any peers already added so no half-provisioned
+        # customer is left on a node. Best-effort; the local record
+        # is NOT saved.
+        for node_id in added:
+            try:
+                _agent_post(node_id, "/peers/remove",
+                            {"client_pubkey": client_pub})
+            except Exception:
+                pass
+        return False, str(e)
+
+    if not configs:
+        # Every node is still pending (no host) — never save a
+        # customer with zero configs.
+        return False, "No VPN nodes are live yet — try again later."
+
     customers = _load()
     # simple numeric code, easier to read over chat than token_urlsafe
     import random
@@ -284,7 +395,7 @@ def provision(name, telegram_id, plan_label):
     customers[code] = {
         "name": name, "telegram_id": str(telegram_id), "plan": plan_label,
         "created_at": now.isoformat(),
-        "expires_at": (now + timedelta(days=days)).isoformat(),
+        "expires_at": expiry,
         "ips": ips, "client_pub": client_pub, "active": True,
         "trial": plan_label == TRIAL_PLAN,
     }
@@ -294,23 +405,38 @@ def provision(name, telegram_id, plan_label):
     app_registered = register_app_code(code, customers[code], configs)
     return True, {"code": code, "configs": configs,
                   "expires_at": customers[code]["expires_at"],
-                  "countries": [SERVERS[s]["country"] for s in SERVERS],
+                  "countries": [SERVERS[s]["country"] for s in configs],
                   "app_registered": app_registered}
 
 
 def revoke(code):
-    """Remove a customer's peers from all servers."""
+    """Remove a customer's peers from every node it has an IP on, then
+    delete the local record.
+
+    A remove failure (e.g. the peer is already gone — the agent answers
+    404/500 for a missing peer — or the node is unreachable) is
+    non-fatal: it is recorded in the returned errors list, but the
+    local record is deleted either way and the call still returns True.
+    """
     customers = _load()
     cust = customers.pop(code, None)
     if not cust:
         return False, "Unknown code."
     errors = []
-    for srv, info in SERVERS.items():
-        ok, out = _ssh(info["host"],
-                       f"wg set wg0 peer {cust['client_pub']} remove "
-                       f"&& wg-quick save wg0 && echo OK")
+    for node_id in SERVERS:
+        if not _node_live(node_id):
+            continue  # pending node: no peer could exist there
+        if node_id not in (cust.get("ips") or {}):
+            continue
+        try:
+            ok, resp, _status = _agent_post(
+                node_id, "/peers/remove",
+                {"client_pubkey": cust.get("client_pub")})
+        except RuntimeError as e:
+            errors.append(f"{node_id}: {e}")
+            continue
         if not ok:
-            errors.append(f"{srv}: {out}")
+            errors.append(f"{node_id}: {resp}")
     _save(customers)
     # Drop the API record too, so the app login stops accepting the code
     # (the peers are already gone, so the tunnel is dead either way).
@@ -335,6 +461,62 @@ def renew(code, days):
     # Keep the app's days-left in step with the new expiry.
     _api_renew_revoke("/api/admin/renew", code, days=days)
     return True, new_exp.isoformat()
+
+
+def resync_peers():
+    """Re-add kernel peers after a node reboot (the reboot healer).
+
+    The server keypair is persisted on disk, so customer .conf files
+    stay valid across reboots — only the kernel peers are lost. For
+    each node: GET /health; if active_peers is 0 while the local file
+    still has active customers on that node, re-add every one of them
+    via POST /peers/add (stored client_pub + stored IP). If the node
+    already reports peers, nothing is re-added (the agent reports only
+    a count, so which peers are missing cannot be told from here).
+
+    Returns {node_id: {"readded": n, "errors": [...]}}.
+    """
+    customers = _load()
+    result = {}
+    for node_id in SERVERS:
+        if not _node_live(node_id):
+            # Pending node (VM not built): nothing to re-add, and no
+            # error — a partial setup resyncs only the live nodes.
+            result[node_id] = {"readded": 0, "errors": []}
+            continue
+        readded, errors = 0, []
+        try:
+            ok, health, _status = _agent_get(node_id, "/health")
+        except RuntimeError as e:
+            result[node_id] = {"readded": 0, "errors": [str(e)]}
+            continue
+        if not ok:
+            result[node_id] = {"readded": 0, "errors": [str(health)]}
+            continue
+        peers = health.get("active_peers", 0) if isinstance(health, dict) else 0
+        if peers:
+            result[node_id] = {"readded": 0, "errors": []}
+            continue
+        for code, cust in customers.items():
+            if not cust.get("active"):
+                continue
+            ip = (cust.get("ips") or {}).get(node_id)
+            if not ip or not cust.get("client_pub"):
+                continue
+            try:
+                ok, resp, _status = _agent_post(
+                    node_id, "/peers/add",
+                    {"client_pubkey": cust["client_pub"],
+                     "assigned_ip": f"{ip}/32"})
+            except RuntimeError as e:
+                errors.append(f"{code}: {e}")
+                continue
+            if ok:
+                readded += 1
+            else:
+                errors.append(f"{code}: {resp}")
+        result[node_id] = {"readded": readded, "errors": errors}
+    return result
 
 
 def expire_due_trials():
