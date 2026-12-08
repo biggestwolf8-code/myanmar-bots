@@ -24,6 +24,9 @@ Covers:
     failure keeps the receipt pending, non-admin taps are ignored
   - vpn.provision() registers the code with the vpn-api (stubbed HTTP),
     and renew()/revoke() mirror the change there
+  - four-node SERVERS: provision returns 4 configs with fake hosts,
+    skips host=None nodes cleanly (provision/revoke/resync), IP pools
+    are per-node and independent, and /api/login lists only live nodes
   - vpn-api /api/admin/register + /api/login round-trip (Flask test client)
   - the shipped APK is the verified v3 build (SHA-256)
 """
@@ -754,11 +757,18 @@ class ManualVpnDeliveryTests(unittest.TestCase):
 
 
 class VpnApiRegistrationTests(unittest.TestCase):
-    """provision()/renew()/revoke() talk to the vpn-api (stubbed HTTP)."""
+    """provision()/renew()/revoke() talk to the vpn-api (stubbed HTTP).
+
+    The node agent is stubbed too (_agent_get/_agent_post): no live
+    calls. The three pending nodes get TEST-NET hosts here so the
+    four-node path is exercised; the skip-when-host-is-None path is
+    covered separately in FourNodeTests.
+    """
 
     def setUp(self):
         self.store = {}
         self.api_calls = []
+        self.agent_posts = []
         vpn_mod.VPN_API_ADMIN_SECRET = "dummy-admin-secret-for-tests"
         self.p_load = mock.patch.object(vpn_mod, "_load",
                                         side_effect=lambda: dict(self.store))
@@ -770,27 +780,44 @@ class VpnApiRegistrationTests(unittest.TestCase):
         self.p_save.start()
         self.addCleanup(self.p_load.stop)
         self.addCleanup(self.p_save.stop)
-        self.p_ssh = mock.patch.object(vpn_mod, "_ssh",
-                                       side_effect=self._fake_ssh)
-        self.p_ssh.start()
-        self.addCleanup(self.p_ssh.stop)
+        # Pending nodes get fake hosts so provision() reaches the
+        # stubbed agent for all four; restored after each test.
+        self._orig_hosts = {k: v.get("host")
+                            for k, v in vpn_mod.SERVERS.items()}
+        for node_id, host in (("japan", "203.0.113.2"),
+                              ("uk", "203.0.113.3"),
+                              ("usa", "203.0.113.4")):
+            vpn_mod.SERVERS[node_id]["host"] = host
+        self.addCleanup(self._restore_hosts)
+        self.p_get = mock.patch.object(vpn_mod, "_agent_get",
+                                       side_effect=self._fake_agent_get)
+        self.p_post = mock.patch.object(vpn_mod, "_agent_post",
+                                        side_effect=self._fake_agent_post)
+        self.p_get.start()
+        self.p_post.start()
+        self.addCleanup(self.p_get.stop)
+        self.addCleanup(self.p_post.stop)
         self.p_urlopen = mock.patch("urllib.request.urlopen",
                                     side_effect=self._fake_urlopen)
         self.p_urlopen.start()
         self.addCleanup(self.p_urlopen.stop)
 
+    def _restore_hosts(self):
+        for node_id, host in self._orig_hosts.items():
+            vpn_mod.SERVERS[node_id]["host"] = host
+
     @staticmethod
-    def _fake_ssh(host, command, timeout=30):
-        if "public-key" in command:
-            return True, "c2VydmVycHVi"
-        if "allowed-ips" in command:
-            return True, ""
-        if "wg set wg0 peer" in command:
-            return True, "OK"
-        return False, "unexpected command"
+    def _fake_agent_get(node_id, path, timeout=10):
+        if path == "/health":
+            return True, {"server_public_key": "c2VydmVycHVi",
+                          "active_peers": 0}, 200
+        return False, "unexpected path", 404
+
+    def _fake_agent_post(self, node_id, path, payload, timeout=10):
+        self.agent_posts.append((node_id, path, payload))
+        return True, {"status": "connected"}, 200
 
     def _fake_urlopen(self, req, timeout=None):
-        import urllib.error
         payload = json.loads(req.data.decode())
         self.api_calls.append((req.full_url, payload))
         body = json.dumps({"ok": True}).encode()
@@ -812,6 +839,16 @@ class VpnApiRegistrationTests(unittest.TestCase):
         self.assertEqual(set(payload["configs"]), {
             "singapore", "japan", "uk", "usa"})
         self.assertEqual(payload["trial"], False)
+        # every node got a peer-add, each in its own subnet
+        added = [(n, p) for n, path, p in self.agent_posts
+                 if path == "/peers/add"]
+        self.assertEqual({n for n, _ in added},
+                         {"singapore", "japan", "uk", "usa"})
+        for node_id, payload in added:
+            subnet = vpn_mod.SERVERS[node_id]["subnet"]
+            self.assertTrue(payload["assigned_ip"].startswith(subnet + "."))
+        self.assertEqual(result["countries"],
+                         ["Singapore", "Japan", "UK", "USA"])
 
     def test_provision_still_succeeds_when_api_down(self):
         with mock.patch("urllib.request.urlopen",
@@ -838,6 +875,209 @@ class VpnApiRegistrationTests(unittest.TestCase):
                             for u, _ in self.api_calls))
 
 
+class FourNodeTests(unittest.TestCase):
+    """Phase 2: four nodes in SERVERS, pending nodes skipped cleanly.
+
+    Agent + vpn-api HTTP are stubbed; no live calls. The default
+    SERVERS (Japan/UK/USA host=None) is used as-is unless a test
+    injects fake TEST-NET hosts for the pending nodes.
+    """
+
+    def setUp(self):
+        self.store = {}
+        self.api_calls = []
+        self.agent_gets = []
+        self.agent_posts = []
+        self.health_peers = 0
+        vpn_mod.VPN_API_ADMIN_SECRET = "dummy-admin-secret-for-tests"
+        self.p_load = mock.patch.object(vpn_mod, "_load",
+                                        side_effect=lambda: dict(self.store))
+        self.p_save = mock.patch.object(
+            vpn_mod, "_save",
+            side_effect=lambda d: (self.store.clear(), self.store.update(d)))
+        self.p_load.start()
+        self.p_save.start()
+        self.addCleanup(self.p_load.stop)
+        self.addCleanup(self.p_save.stop)
+        self.p_get = mock.patch.object(vpn_mod, "_agent_get",
+                                       side_effect=self._fake_agent_get)
+        self.p_post = mock.patch.object(vpn_mod, "_agent_post",
+                                        side_effect=self._fake_agent_post)
+        self.p_get.start()
+        self.p_post.start()
+        self.addCleanup(self.p_get.stop)
+        self.addCleanup(self.p_post.stop)
+        self.p_urlopen = mock.patch("urllib.request.urlopen",
+                                    side_effect=self._fake_urlopen)
+        self.p_urlopen.start()
+        self.addCleanup(self.p_urlopen.stop)
+
+    def _fake_agent_get(self, node_id, path, timeout=10):
+        self.agent_gets.append((node_id, path))
+        if path == "/health":
+            return True, {"server_public_key": "c2VydmVycHVi",
+                          "active_peers": self.health_peers}, 200
+        return False, "unexpected path", 404
+
+    def _fake_agent_post(self, node_id, path, payload, timeout=10):
+        self.agent_posts.append((node_id, path, payload))
+        return True, {"status": "connected"}, 200
+
+    def _fake_urlopen(self, req, timeout=None):
+        payload = json.loads(req.data.decode())
+        self.api_calls.append((req.full_url, payload))
+        body = json.dumps({"ok": True}).encode()
+        resp = mock.MagicMock()
+        resp.read.return_value = body
+        resp.__enter__.return_value = resp
+        resp.__exit__.return_value = False
+        return resp
+
+    def _give_pending_nodes_hosts(self):
+        orig = {k: v.get("host") for k, v in vpn_mod.SERVERS.items()}
+        for node_id, host in (("japan", "203.0.113.2"),
+                              ("uk", "203.0.113.3"),
+                              ("usa", "203.0.113.4")):
+            vpn_mod.SERVERS[node_id]["host"] = host
+        self.addCleanup(lambda: [vpn_mod.SERVERS[k].__setitem__("host", v)
+                                 for k, v in orig.items()])
+
+    def _clear_pending_nodes_hosts(self):
+        # All four nodes are live now; a test that needs the old
+        # "pending node" state clears the hosts and restores them.
+        orig = {k: v.get("host") for k, v in vpn_mod.SERVERS.items()}
+        for node_id in ("japan", "uk", "usa"):
+            vpn_mod.SERVERS[node_id]["host"] = None
+        self.addCleanup(lambda: [vpn_mod.SERVERS[k].__setitem__("host", v)
+                                 for k, v in orig.items()])
+
+    def test_servers_has_four_nodes(self):
+        self.assertEqual(set(vpn_mod.SERVERS),
+                         {"singapore", "japan", "uk", "usa"})
+        sg = vpn_mod.SERVERS["singapore"]
+        self.assertEqual(sg["host"], "34.143.232.211")
+        self.assertEqual(sg["subnet"], "10.66.66")
+        self.assertEqual(sg["server_ip"], "10.66.66.1")
+        self.assertEqual(sg["cert"], "certs/sg-cert.pem")
+        for node_id, host, subnet, server_ip, cert in (
+                ("japan", "34.146.164.146", "10.67.66", "10.67.66.1", "certs/jp-cert.pem"),
+                ("uk", "34.39.96.141", "10.68.66", "10.68.66.1", "certs/uk-cert.pem"),
+                ("usa", "35.224.177.1", "10.69.66", "10.69.66.1", "certs/us-cert.pem")):
+            node = vpn_mod.SERVERS[node_id]
+            self.assertEqual(node["host"], host, node_id)
+            self.assertEqual(node["subnet"], subnet)
+            self.assertEqual(node["server_ip"], server_ip)
+            self.assertEqual(node["cert"], cert)
+        # subnets and gateway IPs are distinct per node
+        self.assertEqual(len({v["subnet"] for v in vpn_mod.SERVERS.values()}), 4)
+        self.assertEqual(len({v["server_ip"] for v in vpn_mod.SERVERS.values()}), 4)
+
+    def test_provision_skips_pending_nodes_cleanly(self):
+        self._clear_pending_nodes_hosts()
+        ok, result = vpn_mod.provision("Test User", 123,
+                                       "1 Month / 1 Device")
+        self.assertTrue(ok, result)
+        self.assertEqual(set(result["configs"]), {"singapore"})
+        self.assertEqual(result["countries"], ["Singapore"])
+        self.assertTrue(result["app_registered"])
+        # the agent was only ever contacted for Singapore
+        self.assertEqual({n for n, _ in self.agent_gets}, {"singapore"})
+        self.assertEqual({n for n, _, _ in self.agent_posts}, {"singapore"})
+        stored = self.store[result["code"]]
+        self.assertEqual(stored["ips"], {"singapore": "10.66.66.2"})
+
+    def test_provision_four_nodes_with_fake_hosts(self):
+        self._give_pending_nodes_hosts()
+        ok, result = vpn_mod.provision("Test User", 123,
+                                       "1 Month / 1 Device")
+        self.assertTrue(ok, result)
+        self.assertEqual(set(result["configs"]),
+                         {"singapore", "japan", "uk", "usa"})
+        self.assertEqual(result["countries"],
+                         ["Singapore", "Japan", "UK", "USA"])
+        for node_id, host, server_ip in (
+                ("singapore", "34.143.232.211", "10.66.66.1"),
+                ("japan", "203.0.113.2", "10.67.66.1"),
+                ("uk", "203.0.113.3", "10.68.66.1"),
+                ("usa", "203.0.113.4", "10.69.66.1")):
+            conf = result["configs"][node_id]
+            self.assertIn(f"DNS = {server_ip}", conf)
+            self.assertIn(f"Endpoint = {host}:51820", conf)
+            self.assertIn("MTU = 1420", conf)
+            self.assertIn("PersistentKeepalive = 25", conf)
+        ips = self.store[result["code"]]["ips"]
+        self.assertEqual(ips, {"singapore": "10.66.66.2",
+                               "japan": "10.67.66.2",
+                               "uk": "10.68.66.2",
+                               "usa": "10.69.66.2"})
+
+    def test_ip_pools_are_per_node_and_independent(self):
+        # one existing customer already holds .2 on SG and JP
+        vpn_mod._save({"VPN-000001": {
+            "name": "Existing", "telegram_id": "1",
+            "plan": "1 Month / 1 Device", "active": True,
+            "ips": {"singapore": "10.66.66.2", "japan": "10.67.66.2"},
+            "client_pub": "dGVzdA=="}})
+        self.assertEqual(vpn_mod._next_ip("singapore"), "10.66.66.3")
+        self.assertEqual(vpn_mod._next_ip("japan"), "10.67.66.3")
+        # UK/USA pools are untouched by the SG/JP allocations
+        self.assertEqual(vpn_mod._next_ip("uk"), "10.68.66.2")
+        self.assertEqual(vpn_mod._next_ip("usa"), "10.69.66.2")
+        for node_id in vpn_mod.SERVERS:
+            ip = vpn_mod._next_ip(node_id)
+            last = int(ip.rsplit(".", 1)[-1])
+            self.assertGreaterEqual(last, 2)
+            self.assertLessEqual(last, 127)
+
+    def test_resync_skips_pending_nodes(self):
+        self._clear_pending_nodes_hosts()
+        vpn_mod._save({"VPN-000001": {
+            "name": "Existing", "telegram_id": "1",
+            "plan": "1 Month / 1 Device", "active": True,
+            "ips": {"singapore": "10.66.66.2"},
+            "client_pub": "dGVzdA=="}})
+        self.health_peers = 0
+        result = vpn_mod.resync_peers()
+        self.assertEqual(set(result),
+                         {"singapore", "japan", "uk", "usa"})
+        for node_id in ("japan", "uk", "usa"):
+            self.assertEqual(result[node_id], {"readded": 0, "errors": []})
+        self.assertEqual(result["singapore"]["readded"], 1)
+        self.assertEqual(result["singapore"]["errors"], [])
+        self.assertEqual({n for n, _ in self.agent_gets}, {"singapore"})
+        self.assertEqual([(n, p) for n, p, _ in self.agent_posts],
+                         [("singapore", "/peers/add")])
+
+    def test_resync_no_readd_when_peers_present(self):
+        vpn_mod._save({"VPN-000001": {
+            "name": "Existing", "telegram_id": "1",
+            "plan": "1 Month / 1 Device", "active": True,
+            "ips": {"singapore": "10.66.66.2"},
+            "client_pub": "dGVzdA=="}})
+        self.health_peers = 3
+        result = vpn_mod.resync_peers()
+        self.assertEqual(result["singapore"], {"readded": 0, "errors": []})
+        self.assertEqual(self.agent_posts, [])
+
+    def test_revoke_skips_pending_nodes(self):
+        self._give_pending_nodes_hosts()
+        ok, result = vpn_mod.provision("Test User", 123,
+                                       "1 Month / 1 Device")
+        self.assertTrue(ok, result)
+        code = result["code"]
+        self.agent_posts.clear()
+        # drop the UK/USA hosts again: revoke must still succeed and
+        # only touch the nodes that are live now
+        vpn_mod.SERVERS["uk"]["host"] = None
+        vpn_mod.SERVERS["usa"]["host"] = None
+        ok, errors = vpn_mod.revoke(code)
+        self.assertTrue(ok)
+        self.assertEqual(errors, [])
+        self.assertEqual({n for n, _, _ in self.agent_posts},
+                         {"singapore", "japan"})
+        self.assertNotIn(code, self.store)
+
+
 class VpnApiEndpointTests(unittest.TestCase):
     """Real Flask app: register a bot-issued code, then log in with it."""
 
@@ -850,8 +1090,6 @@ class VpnApiEndpointTests(unittest.TestCase):
             "vpn_api_app", os.path.join(HERE, "..", "vpn-api", "app.py"))
         cls.mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.mod)
-        # revoke() shells out over SSH; stub it (no network in tests).
-        cls.mod._ssh_exec = lambda host, cmd, timeout=30: (True, "OK")
         cls.client = cls.mod.app.test_client()
 
     def test_register_then_login_round_trip(self):
@@ -876,6 +1114,14 @@ class VpnApiEndpointTests(unittest.TestCase):
         self.assertTrue(data["ok"])
         self.assertEqual(data["configs"], configs)
         self.assertGreater(data["days_left"], 0)
+        # all four nodes are live now, so all four appear in the
+        # servers map — a pending node (no host yet) must NOT appear,
+        # or the app would show dead toggles for it
+        self.assertEqual(data["servers"], {"singapore": "Singapore",
+                                           "japan": "Japan",
+                                           "uk": "UK",
+                                           "usa": "USA"})
+        self.assertEqual(data["ss_configs"], {})
 
         # unknown code is refused
         r = self.client.post("/api/login",
