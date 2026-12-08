@@ -7,12 +7,18 @@ Endpoints:
                              -> register a customer provisioned elsewhere
                              (subscription bot) so the app can log in with it
   POST /api/admin/renew      {admin_secret, code, days} -> {expires_at}
-  POST /api/admin/revoke     {admin_secret, code} -> removes WireGuard peers
+  POST /api/admin/revoke     {admin_secret, code} -> marks the record inactive
+                             (kernel-peer removal is the subscription bot's
+                             job, via the node agent API — see admin_revoke)
   GET  /api/admin/list       ?admin_secret=... -> customer list
   GET  /health               -> ok
 
-WireGuard provisioning: SSH to each of the 4 VPN servers, add the client's
-public key as a peer with the next free IP in that server's subnet.
+This service does NOT provision WireGuard peers itself. The subscription
+bot provisions peers on the GCP v2 node(s) via the node agent API and
+registers each code here with /api/admin/register, so /api/login can
+serve the configs to the app. Direct provisioning over SSH (the old
+Vultr fleet) was removed in the Dec 2026 rewire; /api/admin/create and
+the admin create-code form now return a disabled error.
 """
 import json
 import os
@@ -25,45 +31,38 @@ from flask import Flask, jsonify, request
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 CUSTOMERS_FILE = os.path.join(DATA_DIR, "vpn_customers.json")
 ANNOUNCEMENTS_FILE = os.path.join(DATA_DIR, "announcements.json")
-SSH_KEY = os.path.join(DATA_DIR, "ssh", "id_ed25519")
 ADMIN_SECRET = os.environ.get("ADMIN_SECRET", "")
 
-# VPN fleet (mirrors agent-bot config)
+# VPN nodes (generic list — same node schema as the subscription bot:
+# id, host, country, subnet, server_ip). Four countries: Singapore is
+# live; Japan / UK / USA have host=None until their GCP VMs are built
+# and are skipped by /api/login, so the app never shows a dead toggle
+# for a pending country. /api/login returns the `servers` map from
+# these keys, and the app builds one toggle per key and looks up
+# configs[key] — so the keys here must always match the keys in a
+# customer's stored configs.
 SERVERS = {
-    "singapore": {"host": "149.28.150.78", "country": "Singapore", "subnet": "10.8.0", "server_ip": "10.8.0.1"},
-    "japan":     {"host": "45.32.62.209",  "country": "Japan",     "subnet": "10.9.0", "server_ip": "10.9.0.1"},
-    "uk":        {"host": "136.244.65.38", "country": "UK",        "subnet": "10.10.0", "server_ip": "10.10.0.1"},
-    "usa":       {"host": "149.248.11.196", "country": "USA",       "subnet": "10.11.0", "server_ip": "10.11.0.1"},
+    "singapore": {"id": "singapore", "host": "34.143.232.211", "country": "Singapore", "subnet": "10.66.66", "server_ip": "10.66.66.1"},
+    "japan": {"id": "japan", "host": "34.146.164.146", "country": "Japan", "subnet": "10.67.66", "server_ip": "10.67.66.1"},
+    "uk": {"id": "uk", "host": "34.39.96.141", "country": "UK", "subnet": "10.68.66", "server_ip": "10.68.66.1"},
+    "usa": {"id": "usa", "host": "35.224.177.1", "country": "USA", "subnet": "10.69.66", "server_ip": "10.69.66.1"},
 }
-WG_PORT = 443
-# Shadowsocks obfuscation for MPT DPI bypass (TCP 443, aes-256-gcm)
-# Passwords set via Railway env vars: SS_PASSWORD_SINGAPORE, SS_PASSWORD_JAPAN, etc.
-SS_PORT = 443
-SS_METHOD = "aes-256-gcm"
-def _ss_passwords():
-    return {
-        "singapore": os.environ.get("SS_PASSWORD_SINGAPORE", ""),
-        "japan": os.environ.get("SS_PASSWORD_JAPAN", ""),
-        "uk": os.environ.get("SS_PASSWORD_UK", ""),
-        "usa": os.environ.get("SS_PASSWORD_USA", ""),
-    }
+
+
+def _live_servers():
+    """Only nodes with a host (VM built). Pending nodes are left out
+    of the /api/login `servers` map so the app shows no dead toggles."""
+    return {k: v for k, v in SERVERS.items() if v.get("host")}
+
 
 def _ss_configs():
-    """Build Shadowsocks configs for MPT users (obfuscated, bypasses DPI)."""
-    pw = _ss_passwords()
-    configs = {}
-    for srv, info in SERVERS.items():
-        if pw.get(srv):
-            configs[srv] = {
-                "server": info["host"],
-                "server_port": SS_PORT,
-                "password": pw[srv],
-                "method": SS_METHOD,
-                "country": info["country"],
-            }
-    return configs
-# .1 = server, .2 = Arkar's phone (Singapore only); customers start at .3
-RESERVED_IPS = {"singapore": {"10.8.0.1", "10.8.0.2"}}
+    """No Shadowsocks on the GCP v2 node — return nothing.
+
+    The old Vultr Shadowsocks servers (SS_PASSWORD_* env vars) are dead;
+    the env vars are left in place, just no longer read here. MPT stays
+    excluded, so no obfuscation configs are advertised to the app.
+    """
+    return {}
 
 app = Flask(__name__)
 
@@ -98,121 +97,6 @@ def _save_announcements(data):
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2)
     os.replace(tmp, ANNOUNCEMENTS_FILE)
-
-
-def _ssh_exec(host, command, timeout=30):
-    """Run a command on a VPN server via SSH key. Returns (ok, output)."""
-    import paramiko
-    if not os.path.exists(SSH_KEY):
-        return False, "SSH key not installed for vpn-api service."
-    client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    try:
-        pkey = paramiko.Ed25519Key.from_private_key_file(SSH_KEY)
-        client.connect(host, username="root", pkey=pkey, timeout=15,
-                       banner_timeout=15, auth_timeout=15)
-        _, stdout, stderr = client.exec_command(command, timeout=timeout)
-        code = stdout.channel.recv_exit_status()
-        out = stdout.read().decode("utf-8", "replace").strip()
-        err = stderr.read().decode("utf-8", "replace").strip()
-        if code != 0:
-            return False, f"exit {code}: {err or out}"
-        return True, out
-    except Exception as e:
-        return False, f"SSH failed: {e}"
-    finally:
-        try:
-            client.close()
-        except Exception:
-            pass
-
-
-def _next_ip(server):
-    """Next free client IP in the server's subnet.
-
-    Consults the server's LIVE peer list (via SSH) as well as vpn-api's own
-    customer file: the catalog bot and manual provisioning allocate from the
-    same subnets, and their allocations are invisible to this file. Without
-    the live check, vpn-api could hand out an IP another peer already owns
-    (e.g. Singapore 10.8.0.3 = customer Nyi) and WireGuard would steal it.
-    """
-    customers = _load_customers()
-    used = set(RESERVED_IPS.get(server, set()))
-    for c in customers.values():
-        ip = (c.get("ips") or {}).get(server)
-        if ip:
-            used.add(ip)
-    ok, out = _ssh_exec(SERVERS[server]["host"], "wg show wg0 allowed-ips")
-    if ok:
-        for line in out.splitlines():
-            parts = line.split()
-            for p in parts[1:]:
-                used.add(p.split("/")[0].rstrip(","))
-    base = SERVERS[server]["subnet"]
-    for i in range(3, 255):
-        cand = f"{base}.{i}"
-        if cand not in used:
-            return cand
-    return None
-
-
-def _provision_customer(name, telegram_id, days):
-    """Create WireGuard peers on all 4 servers. Returns (code, customer_dict)."""
-    import paramiko  # noqa - ensures installed
-    customers = _load_customers()
-    code = secrets.token_urlsafe(9)  # ~12 char access code
-    # One client keypair reused across all 4 servers (simpler for the app)
-    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-    from cryptography.hazmat.primitives import serialization
-    priv = X25519PrivateKey.generate()
-    priv_b64 = serialization.Encoding.Raw
-    import base64
-    priv_raw = priv.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
-    pub_raw = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    client_priv = base64.b64encode(priv_raw).decode()
-    client_pub = base64.b64encode(pub_raw).decode()
-
-    ips, server_pubs, configs = {}, {}, {}
-    for srv, info in SERVERS.items():
-        ip = _next_ip(srv)
-        if not ip:
-            raise RuntimeError(f"No free IPs on {srv}")
-        # get server public key
-        ok, out = _ssh_exec(info["host"], "wg show wg0 public-key")
-        if not ok:
-            raise RuntimeError(f"{srv}: cannot read server key: {out}")
-        server_pub = out.strip()
-        # add peer (persistent)
-        cmd = (f"wg set wg0 peer {client_pub} allowed-ips {ip}/32 && "
-               f"wg-quick save wg0 && echo OK")
-        ok, out = _ssh_exec(info["host"], cmd)
-        if not ok:
-            raise RuntimeError(f"{srv}: failed to add peer: {out}")
-        ips[srv] = ip
-        server_pubs[srv] = server_pub
-        configs[srv] = (
-            f"[Interface]\nPrivateKey = {client_priv}\nAddress = {ip}/32\n"
-            f"DNS = 1.1.1.1\n\n[Peer]\nPublicKey = {server_pub}\n"
-            f"Endpoint = {info['host']}:{WG_PORT}\nAllowedIPs = 0.0.0.0/0\n"
-            f"PersistentKeepalive = 25\n"
-        )
-
-    now = datetime.now(timezone.utc)
-    customer = {
-        "name": name,
-        "telegram_id": telegram_id,
-        "code": code,
-        "created_at": now.isoformat(),
-        "expires_at": (now + timedelta(days=days)).isoformat(),
-        "days": days,
-        "ips": ips,
-        "client_pub": client_pub,
-        "configs": configs,
-        "active": True,
-    }
-    customers[code] = customer
-    _save_customers(customers)
-    return code, customer, configs
 
 
 def _require_admin(data):
@@ -263,51 +147,37 @@ def login():
     return jsonify(ok=True, name=c.get("name"), expires_at=c["expires_at"],
                    days_left=days_left, configs=c.get("configs", {}),
                    ss_configs=_ss_configs(),
-                   servers={k: v["country"] for k, v in SERVERS.items()},
+                   servers={k: v["country"]
+                            for k, v in _live_servers().items()},
                    announcement=latest)
 
 
 @app.post("/api/admin/ssh-key")
 def admin_ssh_key():
-    """Install the SSH private key used for provisioning (one-time setup)."""
+    """Disabled: vpn-api no longer provisions over SSH (Dec 2026 rewire).
+
+    The subscription bot provisions peers via the node agent API; this
+    service only stores records. Kept as a route so old callers get a
+    clear error instead of a 404.
+    """
     data = request.get_json(force=True, silent=True) or {}
     if not _require_admin(data):
         return jsonify(ok=False, error="Unauthorized."), 403
-    key = (data.get("private_key") or "").strip()
-    if "PRIVATE KEY" not in key:
-        return jsonify(ok=False, error="That doesn't look like a private key."), 400
-    os.makedirs(os.path.dirname(SSH_KEY), exist_ok=True)
-    with open(SSH_KEY, "w") as f:
-        f.write(key + "\n")
-    os.chmod(SSH_KEY, 0o600)
-    return jsonify(ok=True, installed=True)
+    return jsonify(ok=False, error="SSH provisioning disabled — use the subscription bot."), 410
 
 
 @app.post("/api/admin/create")
 def admin_create():
+    """Disabled: direct provisioning over SSH is gone (Dec 2026 rewire).
+
+    Provisioning now happens in the subscription bot via the node agent
+    API; the bot then registers the code here with /api/admin/register.
+    Kept as a route so old callers get a clear error instead of a 404.
+    """
     data = request.get_json(force=True, silent=True) or {}
     if not _require_admin(data):
         return jsonify(ok=False, error="Unauthorized."), 403
-    name = (data.get("name") or "customer").strip()
-    telegram_id = data.get("telegram_id")
-    days = int(data.get("days", 30))
-    try:
-        max_devices = int(data.get("max_devices", 1))
-    except (TypeError, ValueError):
-        max_devices = 1
-    if max_devices < 1:
-        max_devices = 1
-    try:
-        code, customer, configs = _provision_customer(name, telegram_id, days)
-    except RuntimeError as e:
-        return jsonify(ok=False, error=str(e)), 500
-    # set device limit
-    customers = _load_customers()
-    customers[code]["max_devices"] = max_devices
-    customers[code]["device_ids"] = []
-    _save_customers(customers)
-    return jsonify(ok=True, code=code, expires_at=customer["expires_at"],
-                   max_devices=max_devices, configs=configs)
+    return jsonify(ok=False, error="direct provisioning disabled — use the subscription bot"), 410
 
 
 @app.post("/api/admin/register")
@@ -376,22 +246,26 @@ def admin_renew():
 
 @app.post("/api/admin/revoke")
 def admin_revoke():
+    """Mark a code inactive so /api/login rejects it.
+
+    NOTE — behaviour change (Dec 2026 rewire): this endpoint NO LONGER
+    removes the WireGuard kernel peer. Kernel-peer removal is the
+    subscription bot's job, via the node agent API (the bot mirrors its
+    revokes to this service). A direct API revoke here only marks the
+    stored record inactive; the peer stays on the node until the bot
+    removes it. The record is kept (not deleted) so the code's ips and
+    client_pub remain recoverable for migration.
+    """
     data = request.get_json(force=True, silent=True) or {}
     if not _require_admin(data):
         return jsonify(ok=False, error="Unauthorized."), 403
     customers = _load_customers()
-    c = customers.pop(data.get("code", ""), None)
+    c = customers.get(data.get("code", ""))
     if not c:
         return jsonify(ok=False, error="Unknown code."), 404
-    # remove peers from all servers
-    errors = []
-    for srv, info in SERVERS.items():
-        ok, out = _ssh_exec(info["host"],
-                            f"wg set wg0 peer {c['client_pub']} remove && wg-quick save wg0 && echo OK")
-        if not ok:
-            errors.append(f"{srv}: {out}")
+    c["active"] = False
     _save_customers(customers)
-    return jsonify(ok=True, errors=errors)
+    return jsonify(ok=True)
 
 
 @app.post("/api/admin/unbind")
@@ -467,7 +341,9 @@ def admin_list():
     out = [{"code": k, "name": v.get("name"), "expires_at": v.get("expires_at"),
             "active": v.get("active"),
             "device_ids": v.get("device_ids", []),
-            "max_devices": v.get("max_devices", 1)}
+            "max_devices": v.get("max_devices", 1),
+            "ips": v.get("ips") or {},
+            "client_pub": v.get("client_pub")}
            for k, v in customers.items()]
     return jsonify(ok=True, customers=out)
 
@@ -480,26 +356,15 @@ def admin_list():
 _ADMIN_PAGE = """<!doctype html>
 <title>vpn-api admin</title>
 <h1>Biggest VPN - vpn-api admin</h1>
-<h2>1. Install provisioning SSH key</h2>
-<form method="post" action="/admin/install-key">
-  <p><input type="password" name="admin_secret" placeholder="Admin secret" size="40"></p>
-  <p><textarea name="private_key" rows="8" cols="64" placeholder="Paste the full private key"></textarea></p>
-  <p><button type="submit">Install SSH key</button></p>
-</form>
-<h2>2. Create a customer code</h2>
-<form method="post" action="/admin/create-code">
-  <p><input type="password" name="admin_secret" placeholder="Admin secret" size="40"></p>
-  <p><input type="text" name="name" placeholder="Customer name" size="40"></p>
-  <p><input type="number" name="days" value="30" min="1" max="3650"> days</p>
-  <p><button type="submit">Create code</button></p>
-</form>
-<h2>3. Broadcast announcement</h2>
+<p>Direct provisioning is disabled — codes are created by the subscription bot
+and registered here via /api/admin/register.</p>
+<h2>1. Broadcast announcement</h2>
 <form method="post" action="/admin/announce">
   <p><input type="password" name="admin_secret" placeholder="Admin secret" size="40"></p>
   <p><textarea name="message" rows="4" cols="64" placeholder="Message to all app users"></textarea></p>
   <p><button type="submit">Broadcast</button></p>
 </form>
-<h2>4. Set device limit for a code</h2>
+<h2>2. Set device limit for a code</h2>
 <form method="post" action="/admin/set-max-devices">
   <p><input type="password" name="admin_secret" placeholder="Admin secret" size="40"></p>
   <p><input type="text" name="code" placeholder="Code" size="40"></p>
@@ -520,34 +385,20 @@ def _form_admin_ok():
 
 @app.post("/admin/install-key")
 def admin_install_key_form():
+    # Disabled: SSH provisioning is gone (Dec 2026 rewire). Kept so old
+    # callers get a clear message instead of a 404.
     if not _form_admin_ok():
         return "Unauthorized.", 403
-    key = (request.form.get("private_key") or "").strip()
-    if "PRIVATE KEY" not in key:
-        return "That doesn't look like a private key.", 400
-    os.makedirs(os.path.dirname(SSH_KEY), exist_ok=True)
-    with open(SSH_KEY, "w") as f:
-        f.write(key + "\n")
-    os.chmod(SSH_KEY, 0o600)
-    return "SSH key installed."
+    return "SSH provisioning disabled — use the subscription bot.", 410
 
 
 @app.post("/admin/create-code")
 def admin_create_code_form():
-    import html
+    # Disabled: direct provisioning is gone (Dec 2026 rewire). Kept so
+    # old callers get a clear message instead of a 404.
     if not _form_admin_ok():
         return "Unauthorized.", 403
-    name = (request.form.get("name") or "customer").strip()
-    try:
-        days = int(request.form.get("days", 30))
-    except ValueError:
-        return "Days must be a number.", 400
-    try:
-        code, customer, configs = _provision_customer(name, None, days)
-    except RuntimeError as e:
-        return f"Provisioning failed: {html.escape(str(e))}", 500
-    return (f"Code created for {html.escape(name)}: <b>{html.escape(code)}</b> "
-            f"(expires {html.escape(customer['expires_at'])})")
+    return "Direct provisioning disabled — use the subscription bot.", 410
 
 
 @app.post("/admin/announce")
