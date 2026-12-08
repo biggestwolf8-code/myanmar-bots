@@ -64,10 +64,15 @@ NODES = {
 # placeholders were removed so the bot never offers a region with no node.
 
 # Ephemeral in-memory IP allocator per region (never written to disk).
-# 10.66.66.1 is the gateway; the pool is .2 - .254.
+# 10.66.66.1 is the gateway. IP split (rewire 2026-12-08): the controller
+# hands out .128-.254 only; the shop bot owns .2-.127. The allocator is
+# in-memory, so this split is what keeps a controller restart from
+# colliding with a paying customer's IP.
 SUBNET = ipaddress.ip_network("10.66.66.0/24")
+CONTROLLER_FIRST_IP = ipaddress.ip_address("10.66.66.128")
 AVAILABLE_IPS = {
-    code: [str(ip) for ip in list(SUBNET.hosts())[1:]] for code in NODES
+    code: [str(ip) for ip in SUBNET.hosts() if ip >= CONTROLLER_FIRST_IP]
+    for code in NODES
 }
 
 
@@ -213,7 +218,9 @@ def provision_tunnel(region, stealth=False):
     if not AVAILABLE_IPS[region]:
         # Pool exhausted — stale sessions are purged by the node GC, so
         # recycling the pool is safe.
-        AVAILABLE_IPS[region] = [str(ip) for ip in list(SUBNET.hosts())[1:]]
+        AVAILABLE_IPS[region] = [
+            str(ip) for ip in SUBNET.hosts() if ip >= CONTROLLER_FIRST_IP
+        ]
 
     assigned_ip = AVAILABLE_IPS[region].pop(0)
     client_priv, client_pub = generate_wireguard_keypair()
