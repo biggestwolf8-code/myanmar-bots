@@ -53,13 +53,15 @@
   #sidebar .side-foot { padding: 12px 16px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); }
   #chatWrap { flex: 1; display: flex; flex-direction: column; min-width: 0; height: 100dvh; position: fixed; inset: 0; }
   #scrim { display: none; }
-  #hamburger { display: none; border: 1px solid var(--line); background: #fff; border-radius: 9px; padding: 7px 11px; font-size: 15px; cursor: pointer; color: var(--ink); }
+  #hamburger { display: block; border: 1px solid var(--line); background: #fff; border-radius: 9px; padding: 7px 11px; font-size: 15px; cursor: pointer; color: var(--ink); }
+  @media (min-width: 861px) {
+    body.side-closed #sidebar { display: none; }
+  }
   @media (max-width: 860px) {
     #sidebar { position: fixed; left: 0; top: 0; bottom: 0; transform: translateX(-105%); transition: transform .22s ease; box-shadow: 0 0 40px rgba(0,0,0,.18); }
     body.side-open #sidebar { transform: none; }
     #scrim { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 40; opacity: 0; pointer-events: none; transition: opacity .22s; }
     body.side-open #scrim { opacity: 1; pointer-events: auto; }
-    #hamburger { display: block; }
   }
 
   /* ---------- chat ---------- */
@@ -110,6 +112,7 @@
   #imgCancel { border: 1px solid var(--line); background: #fff; color: var(--ink); }
   #imgGo { border: 0; background: linear-gradient(135deg, var(--accent), var(--accent-dark)); color: #fff; box-shadow: 0 3px 10px rgba(79,70,229,.28); }
   #composer button#sendBtn { padding: 0 24px; font-size: 15px; background: linear-gradient(135deg, var(--accent), var(--accent-dark)); color: #fff; border: 0; border-radius: 14px; cursor: pointer; font-weight: 700; box-shadow: 0 3px 10px rgba(79,70,229,.28); }
+  #composer button#attachBtn { padding: 0 20px; font-size: 15px; background: #eef0ff; color: var(--accent-dark); border: 1.5px solid #c9cdf7; border-radius: 14px; cursor: pointer; font-weight: 700; white-space: nowrap; }
   #composer button#agentBtn { padding: 4px 10px; font-size: 12px; font-weight: 700; border-radius: 20px; cursor: pointer; border: 1.5px solid var(--accent); background: transparent; color: var(--accent); white-space: nowrap; }
   #composer button#agentBtn.on { background: linear-gradient(135deg, #f59e0b, #ef4444); border-color: transparent; color: #fff; box-shadow: 0 2px 8px rgba(239,68,68,.35); }
   #composer button:disabled { opacity: .6; }
@@ -159,7 +162,7 @@
   </aside>
   <div id="chatWrap">
   <header>
-    <button id="hamburger" onclick="document.body.classList.toggle('side-open')" title="Conversations">☰</button>
+    <button id="hamburger" onclick="toggleSidebar()" title="Show or hide the side panel">☰</button>
     <div class="dot">G</div>
     <div>
       <div class="title">Chat GPT Plus API <span class="pill">API</span> <span class="pill" style="background:#e8f5e9;border-color:#a5d6a7;color:#2e7d32">{{ model_name }}</span></div>
@@ -192,6 +195,7 @@
       </div>
       <div class="row">
       <input id="msgInput" placeholder="Ask anything…" autocomplete="off" onkeydown="if(event.key==='Enter')send()">
+      <button id="attachBtn" onclick="document.getElementById('fileInput').click()" title="Upload a photo or file">📎 Attach</button>
       <button id="refreshBtn" onclick="location.reload()" title="Refresh the app" style="padding:0 12px;font-size:18px;border:1.5px solid var(--line);background:#fff;border-radius:14px;cursor:pointer">⟳</button>
       <button id="sendBtn" onclick="send()">Send</button>
       </div>
@@ -261,6 +265,13 @@ function addMsg(who, text, files){
   const box = document.getElementById('msgs');
   box.appendChild(d); box.scrollTop = box.scrollHeight;
   return d;
+}
+function toggleSidebar(){
+  if (window.matchMedia('(max-width: 860px)').matches){
+    document.body.classList.toggle('side-open');
+  } else {
+    document.body.classList.toggle('side-closed');
+  }
 }
 function togglePlusMenu(ev){
   ev.stopPropagation();
