@@ -226,10 +226,10 @@ class BotApkTests(unittest.TestCase):
         # 4 .conf files + 1 APK
         self.assertEqual(len(docs), 5)
         names = [d[2]["document"][0] for d in docs]
-        self.assertEqual(names[:4], ["BiggestVPN-Singapore.conf",
-                                     "BiggestVPN-Japan.conf",
-                                     "BiggestVPN-UK.conf",
-                                     "BiggestVPN-USA.conf"])
+        self.assertEqual(names[:4], ["VPN-Singapore.conf",
+                                     "VPN-Japan.conf",
+                                     "VPN-UK.conf",
+                                     "VPN-USA.conf"])
         self.assertEqual(names[4], "BiggestVPN.apk")
         msgs = self.tg.messages()
         self.assertEqual(len(msgs), 1)  # welcome only, no admin warning
@@ -359,10 +359,10 @@ class VpnProvisionCommandTests(unittest.TestCase):
         docs = self.tg.documents()
         self.assertEqual(len(docs), 5)  # 4 .conf + APK
         names = [d[2]["document"][0] for d in docs]
-        self.assertEqual(names[:4], ["BiggestVPN-Singapore.conf",
-                                     "BiggestVPN-Japan.conf",
-                                     "BiggestVPN-UK.conf",
-                                     "BiggestVPN-USA.conf"])
+        self.assertEqual(names[:4], ["VPN-Singapore.conf",
+                                     "VPN-Japan.conf",
+                                     "VPN-UK.conf",
+                                     "VPN-USA.conf"])
 
     def test_plan_mapping_all_labels(self):
         labels = {"1mo": "1 Month / 1 Device",

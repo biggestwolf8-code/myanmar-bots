@@ -530,7 +530,10 @@ def send_vpn_configs(chat_id, result):
     the registration failed."""
     for srv in result["configs"]:
         country = vpn_mod.SERVERS[srv]["country"]
-        filename = f"BiggestVPN-{country}.conf"
+        # WireGuard tunnel names are capped at 15 characters, so the
+        # file name (which becomes the tunnel name on import) must stay
+        # short: "BiggestVPN-Singapore" (20) is rejected as invalid.
+        filename = f"VPN-{country}.conf"
         content = result["configs"][srv]
         r = requests.post(
             f"{API}/sendDocument", data={"chat_id": chat_id,
