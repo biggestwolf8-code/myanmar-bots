@@ -239,14 +239,14 @@ def provision_tunnel(region, stealth=False):
         )
         resp.raise_for_status()
 
-    endpoint = "127.0.0.1:51820" if stealth else f"{node['ip']}:51820"
+    endpoint = "127.0.0.1:51820" if stealth else f"{node['ip']}:443"
     config = build_wg_config(client_priv, assigned_ip, server_pub, endpoint)
 
     stealth_cmd = None
     if stealth:
         stealth_cmd = (
             "wstunnel client "
-            "-L udp://127.0.0.1:51820:127.0.0.1:51820 "
+            "-L udp://127.0.0.1:51820:127.0.0.1:443 "
             f"wss://{node['ip']}:443"
         )
 
