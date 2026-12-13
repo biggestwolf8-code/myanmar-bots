@@ -10,7 +10,7 @@ Per node the flow is:
   - GET /health for the node's LIVE server public key
   - POST /peers/add {client_pubkey, assigned_ip "<ip>/32"}
   - build the .conf (same format as vpn-v2 controller_bot.py:
-    DNS = node server IP, MTU 1420, endpoint host:51820,
+    DNS = node server IP, MTU 1420, endpoint host:443,
     PersistentKeepalive 25)
 
 SERVERS is a generic dict of node entries (id -> host, country, subnet,
@@ -57,7 +57,7 @@ SERVERS = {
             "cert": "certs/us-cert.pem"},
 }
 AGENT_PORT = 8443
-WG_PORT = 51820  # node WireGuard listen port (endpoint port)
+WG_PORT = 443  # node WireGuard listen port (endpoint port)
 
 
 # plan label -> days

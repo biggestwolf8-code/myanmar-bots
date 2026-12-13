@@ -51,8 +51,8 @@ import vpn as vpn_mod  # noqa: E402
 import bot  # noqa: E402
 
 EXPECTED_APK_SHA256 = (
-    "77ec3d190ec901805ac697f4fab74e9d0cb8000e70e39662581e3da161eea51b")
-EXPECTED_APK_SIZE = 16960199
+    "0e1929355f67f7ecf2d385662999ed52344ae2fe8614d8669daeeb9f15b3d530")
+EXPECTED_APK_SIZE = 11298844
 EXPECTED_CLAUDE_APK_SIZE = 21289
 EXPECTED_GPT_APK_SIZE = 21289
 
@@ -1002,7 +1002,7 @@ class FourNodeTests(unittest.TestCase):
                 ("usa", "203.0.113.4", "10.69.66.1")):
             conf = result["configs"][node_id]
             self.assertIn(f"DNS = {server_ip}", conf)
-            self.assertIn(f"Endpoint = {host}:51820", conf)
+            self.assertIn(f"Endpoint = {host}:443", conf)
             self.assertIn("MTU = 1420", conf)
             self.assertIn("PersistentKeepalive = 25", conf)
         ips = self.store[result["code"]]["ips"]
