@@ -141,11 +141,17 @@ def login():
         c["device_ids"] = device_ids
         _save_customers(customers)
 
+    # Port migration (2026-12-13): nodes moved WireGuard UDP
+    # 51820 -> 443 (Myanmar providers block 51820; the old fleet
+    # used 443). Rewrite stored configs on serve so codes issued
+    # before the move keep working in the app.
+    configs = {k: (v.replace(":51820", ":443") if isinstance(v, str) else v)
+               for k, v in c.get("configs", {}).items()}
     days_left = (exp - now).days
     announcements = _load_announcements()
     latest = announcements[-1] if announcements else None
     return jsonify(ok=True, name=c.get("name"), expires_at=c["expires_at"],
-                   days_left=days_left, configs=c.get("configs", {}),
+                   days_left=days_left, configs=configs,
                    ss_configs=_ss_configs(),
                    servers={k: v["country"]
                             for k, v in _live_servers().items()},
